@@ -37,6 +37,10 @@ final class AppSettings: ObservableObject {
         didSet { UserDefaults.standard.set(requestTimeout, forKey: "requestTimeout") }
     }
 
+    @Published var menuFavoriteCount: Int {
+        didSet { UserDefaults.standard.set(menuFavoriteCount, forKey: "menuFavoriteCount") }
+    }
+    
     private init() {
         let d = UserDefaults.standard
         crossOverWine = d.string(forKey: "crossOverWine") ?? Self.defaultWine
@@ -48,6 +52,7 @@ final class AppSettings: ObservableObject {
         descriptionCountry = d.string(forKey: "descriptionCountry") ?? "TW"
         matchThreshold = d.object(forKey: "matchThreshold") == nil ? 0.6 : d.double(forKey: "matchThreshold")
         requestTimeout = d.object(forKey: "requestTimeout") == nil ? 15 : d.double(forKey: "requestTimeout")
+        menuFavoriteCount = d.object(forKey: "menuFavoriteCount") == nil ? 10 : d.integer(forKey: "menuFavoriteCount")
     }
 
     /// 資料夾的實際 URL（已展開 ~）
@@ -65,6 +70,7 @@ final class AppSettings: ObservableObject {
         descriptionCountry = "TW"
         matchThreshold = 0.6
         requestTimeout = 15
+        menuFavoriteCount = 10
     }
 }
 
@@ -137,7 +143,13 @@ struct SettingsView: View {
                     }
                 }
             }
-            
+            Section("選單列") {
+                Stepper("顯示最愛數量：\(s.menuFavoriteCount) 筆",
+                        value: $s.menuFavoriteCount, in: 1...30)
+                Text("點選單列的遊戲圖示即可快速啟動最愛遊戲。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
 
             Section {
                 Button("恢復預設值", role: .destructive) {

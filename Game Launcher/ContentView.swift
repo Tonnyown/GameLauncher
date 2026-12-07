@@ -2,8 +2,8 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 
-let cardWidth: CGFloat = 340
-let imageHeight: CGFloat = 170
+let cardWidth: CGFloat = 375
+let imageHeight: CGFloat = 175
 
 struct EditTarget: Identifiable {
     let id = UUID()
@@ -11,22 +11,108 @@ struct EditTarget: Identifiable {
     let isNew: Bool
 }
 
+func clamp01(_ v: Double) -> Double {
+    min(max(v, 0), 1)
+}
+
+/// 封面裁切顯示：以 fill 方式放大，再依 cropX / cropY 決定顯示哪一段（不修改原圖）
+struct CroppedCover: View {
+    let image: NSImage
+    let cropX: Double
+    let cropY: Double
+
+    static func displaySize(image: NSImage, frame: CGSize) -> (CGFloat, CGFloat) {
+        let iw = max(image.size.width, 1)
+        let ih = max(image.size.height, 1)
+        let scale = max(frame.width / iw, frame.height / ih)
+        return (iw * scale, ih * scale)
+    }
+
+    /// 放大後超出框的寬、高，拖曳時用來換算位置
+    static func overflow(for image: NSImage, frame: CGSize) -> CGSize {
+        let (dw, dh) = displaySize(image: image, frame: frame)
+        return CGSize(width: dw - frame.width, height: dh - frame.height)
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let (dw, dh) = Self.displaySize(image: image, frame: geo.size)
+            let ox = (0.5 - cropX) * (dw - geo.size.width)
+            let oy = (0.5 - cropY) * (dh - geo.size.height)
+            Image(nsImage: image)
+                .resizable()
+                .frame(width: dw, height: dh)
+                .offset(x: ox, y: oy)
+                .frame(width: geo.size.width, height: geo.size.height)
+                .clipped()
+        }
+    }
+}
+
 struct ContentView: View {
     @EnvironmentObject var store: GameStore
     @State private var target: EditTarget?
+    @State private var authItem: GameItem?
+    @State private var query = ""
 
-    var favorites: [GameItem] { store.apps.filter { $0.isFavorite } }
-    var others: [GameItem] { store.apps.filter { !$0.isFavorite } }
+
+    
+    /// 依搜尋字串過濾（顯示名稱或說明，不分大小寫）
+    private func matches(_ game: GameItem) -> Bool {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { return true }
+        return game.name.localizedCaseInsensitiveContains(q)
+            || (game.description ?? "").localizedCaseInsensitiveContains(q)
+    }
+
+    var favorites: [GameItem] { store.apps.filter { $0.isFavorite && matches($0) } }
+    var others: [GameItem] { store.apps.filter { !$0.isFavorite && matches($0) } }
+    
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                if !favorites.isEmpty {
-                    section("★ 我的最愛（\(favorites.count)）", items: favorites)
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                TextField("搜尋顯示名稱或說明", text: $query)
+                    .textFieldStyle(.plain)
+                if !query.isEmpty {
+                    Button {
+                        query = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("清除")
                 }
-                section("全部遊戲（\(others.count)）", items: others)
             }
-            .padding(20)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(Color.gray.opacity(0.25), lineWidth: 1)
+            )
+            .padding(.horizontal, 20)
+            .padding(.top, 12)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    if !favorites.isEmpty {
+                        section("★ 我的最愛（\(favorites.count)）", items: favorites)
+                    }
+                    section("全部遊戲（\(others.count)）", items: others)
+
+                    if favorites.isEmpty && others.isEmpty {
+                        Text("沒有符合「\(query)」的遊戲")
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.top, 40)
+                    }
+                }
+                .padding(20)
+            }
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .toolbar {
@@ -45,6 +131,16 @@ struct ContentView: View {
             EditView(game: t.item, isNew: t.isNew) { target = nil }
                 .environmentObject(store)
         }
+        .sheet(item: $authItem) { game in
+            AuthPrompt(game: game,
+                onSuccess: {
+                    authItem = nil
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        target = EditTarget(item: game, isNew: false)
+                    }
+                },
+                onCancel: { authItem = nil })
+        }
         .alert("提示", isPresented: Binding(
             get: { store.message != nil },
             set: { if !$0 { store.message = nil } }
@@ -55,6 +151,15 @@ struct ContentView: View {
         }
     }
 
+    /// 上鎖的遊戲要先通過系統驗證才能進入編輯
+    private func requestEdit(_ game: GameItem) {
+        if game.isLocked {
+            authItem = game
+        } else {
+            target = EditTarget(item: game, isNew: false)
+        }
+    }
+    
     private func section(_ title: String, items: [GameItem]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(title).font(.title3.bold()).foregroundStyle(.secondary)
@@ -62,7 +167,7 @@ struct ContentView: View {
                       alignment: .leading, spacing: 16) {
                 ForEach(items) { game in
                     GameCard(game: game) {
-                        target = EditTarget(item: game, isNew: false)
+                        requestEdit(game)
                     }
                 }
             }
@@ -75,14 +180,43 @@ struct GameCard: View {
     let game: GameItem
     let onEdit: () -> Void
 
+    
+    /// 統一大小的圖示按鈕：固定 32×32，圓角底色
+    private func iconLabel(_ name: String, tint: Color) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(tint)
+            .frame(width: 32, height: 32)
+            .background(Color.gray.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func iconButton(_ name: String, tint: Color, help: String,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            iconLabel(name, tint: tint)
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+    
+    
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            
             cover
 
             VStack(alignment: .leading, spacing: 10) {
-                Text(game.name)
-                    .font(.title3.bold())
-                    .lineLimit(2)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(game.name)
+                        .font(.title3.bold())
+                        .lineLimit(2)
+                    if game.isLocked {
+                        Image(systemName: "lock.fill")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .help("已上鎖")
+                    }
+                }
 
                 if let desc = game.description, !desc.isEmpty {
                     Text(desc)
@@ -95,55 +229,54 @@ struct GameCard: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
 
- 
-                // 第一列：★ 與 Steam 靠左，編輯置中，啟動按鈕靠右
-                HStack(spacing: 10) {
-                    Button {
+                // 第一列：★ 與 Steam 靠左，編輯置中，EXE / APP 靠右
+                HStack(spacing: 8) {
+                    iconButton(game.isFavorite ? "star.fill" : "star",
+                               tint: game.isFavorite ? .yellow : .secondary,
+                               help: game.isFavorite ? "取消最愛" : "加入最愛") {
                         store.toggleFavorite(id: game.id)
-                    } label: {
-                        Text(game.isFavorite ? "★" : "☆").font(.title2)
                     }
-                    .buttonStyle(.borderless)
-                    .help(game.isFavorite ? "取消最愛" : "加入最愛")
 
                     if let appid = game.appid, !appid.isEmpty,
                        let steamURL = URL(string: "https://store.steampowered.com/app/\(appid)") {
                         Link(destination: steamURL) {
-                            Image(systemName: "link").font(.title3)
+                            iconLabel("link", tint: .secondary)
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.plain)
                         .help("在 Steam 開啟商店頁")
                     }
 
                     Spacer()
 
-                    Button {
+                    iconButton(game.isLocked ? "lock.fill" : "pencil",
+                               tint: game.isLocked ? .orange : .secondary,
+                               help: game.isLocked ? "編輯（需驗證）" : "編輯") {
                         onEdit()
-                    } label: {
-                        Image(systemName: "pencil").font(.title3)
                     }
-                    .buttonStyle(.bordered)
-                    .help("編輯")
 
                     Spacer()
 
-                    if game.hasEXE {
-                        Button("EXE") {
-                            store.launchEXE(id: game.id)
+                    if !game.isLocked {
+                        if game.hasEXE {
+                            Button("EXE") {
+                                store.launchEXE(id: game.id)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.blue)
+                            .controlSize(.regular)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.blue)
-                        .controlSize(.large)
-                    }
-                    if game.hasApp {
-                        Button("APP") {
-                            store.launchApp(id: game.id)
+                        if game.hasApp {
+                            Button("APP") {
+                                store.launchApp(id: game.id)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.gray)
+                            .controlSize(.regular)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.gray)
-                        .controlSize(.large)
                     }
                 }
+
+
             }
             .padding(14)
         }
@@ -158,11 +291,15 @@ struct GameCard: View {
     }
 
     @ViewBuilder
+    
+    
+    
+    
     private var cover: some View {
         if let url = game.imageURL, let img = NSImage(contentsOf: url) {
-            Image(nsImage: img)
-                .resizable()
-                .scaledToFill()
+            CroppedCover(image: img,
+                         cropX: game.cropX ?? 0.5,
+                         cropY: game.cropY ?? 0.5)
                 .frame(width: cardWidth, height: imageHeight)
                 .clipped()
         } else {
@@ -180,6 +317,9 @@ struct EditView: View {
     @State private var draft: GameItem
     @State private var busy = false
     @State private var status = ""
+    @State private var isDropTargeted = false
+    @State private var previewImg: NSImage?
+    @State private var dragStart: (Double, Double)?
     let isNew: Bool
     let onClose: () -> Void
 
@@ -189,34 +329,28 @@ struct EditView: View {
         self.onClose = onClose
     }
 
-    @ViewBuilder
-    private var previewImage: some View {
-        if let url = draft.imageURL, let img = NSImage(contentsOf: url) {
-            Image(nsImage: img)
-                .resizable()
-                .scaledToFill()
-        } else {
-            Rectangle()
-                .fill(Color.gray.opacity(0.15))
-                .overlay(Text("無圖片").foregroundStyle(.secondary))
-        }
-    }
-    
-    /// 把 Steam 語言代碼轉成顯示名稱，例如 tchinese -> 繁體中文
-    private func langName(_ id: String) -> String {
-        steamLanguages.first { $0.id == id }?.label ?? id
-    }
-    
     /// 目前編輯框中的 AppID（不需要先儲存）
     private var typedAppID: String? {
         let t = (draft.appid ?? "").trimmingCharacters(in: .whitespaces)
         return t.isEmpty ? nil : t
     }
 
+    /// 把 Steam 語言代碼轉成顯示名稱，例如 tchinese -> 繁體中文
+    private func langName(_ id: String) -> String {
+        steamLanguages.first { $0.id == id }?.label ?? id
+    }
+
     /// 按鈕文字，例如「抓圖＆說明（繁體中文）」或「更新（繁體中文）」
     private var fetchLabel: String {
         let base = typedAppID == nil ? "抓圖＆說明" : "更新"
-        return "\(base)（\(langName(settings.descriptionLanguage))）"
+        return "Steam \(base)"
+    }
+    /// Steam 商店搜尋頁，搜尋詞留空時用顯示名稱
+    private var steamSearchURL: URL {
+        var c = URLComponents(string: "https://store.steampowered.com/search/")!
+        let term = (draft.search ?? "").trimmingCharacters(in: .whitespaces)
+        c.queryItems = [URLQueryItem(name: "term", value: term.isEmpty ? draft.name : term)]
+        return c.url ?? URL(string: "https://store.steampowered.com")!
     }
     
     var body: some View {
@@ -226,28 +360,79 @@ struct EditView: View {
                 .frame(maxWidth: .infinity, alignment: .center)
 
             Form {
+                Section("鎖定") {
+                    Toggle("上鎖（隱藏 EXE / APP 按鈕，編輯需驗證）", isOn: Binding(
+                        get: { draft.isLocked },
+                        set: { draft.locked = $0 }
+                    ))
+                }
+                
                 
                 Section("基本資料") {
-                    TextField("名稱", text: $draft.name)
-                    TextField("搜尋詞（\(langName(settings.storeLanguage))）", text: binding(\.search))
-                    TextField("說明（\(langName(settings.descriptionLanguage))）",
+                    TextField("顯示名稱", text: $draft.name)
+                    HStack {
+                        TextField("遊戲名稱（\(langName(settings.storeLanguage))）", text: binding(\.search))
+                        Button {
+                            draft.name = draft.search ?? ""
+                        } label: {
+                            Image(systemName: "arrow.up.doc")
+                        }
+                        .buttonStyle(.borderless)
+                        .help("複製到顯示名稱")
+                        .disabled((draft.search ?? "").isEmpty)
+                    }
+                    TextField("內容說明（\(langName(settings.descriptionLanguage))）",
                               text: binding(\.description), axis: .vertical)
                         .lineLimit(3...6)
+
+                    HStack {
+                        TextField("AppID（純數字）", text: binding(\.appid))
+                        Button(fetchLabel) { fetchSteam() }
+                            .disabled(busy)
+                    }
+                    if typedAppID == nil {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("未填 AppID：按「\(fetchLabel)」會用搜尋詞比對。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Text("也可以到 Steam 商店頁，網址 store.steampowered.com/app/ 後面的數字就是 AppID。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Link("開啟 Steam 搜尋此遊戲", destination: steamSearchURL)
+                                .font(.caption)
+                        }
+                    } else {
+                        Text("已填 AppID：按「\(fetchLabel)」會用此 AppID 抓圖與說明")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
+                
                 Section("圖片") {
                     HStack(alignment: .center, spacing: 16) {
                         previewImage
-                            .frame(width: 280, height: 140)
+                            .frame(width: cardWidth, height: imageHeight)
                             .clipShape(RoundedRectangle(cornerRadius: 6))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 6)
-                                    .stroke(Color.gray.opacity(0.25), lineWidth: 1)
+                                    .stroke(isDropTargeted ? Color.accentColor : Color.gray.opacity(0.25),
+                                            lineWidth: isDropTargeted ? 2 : 1)
                             )
+                            .contentShape(Rectangle())
+                            .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+                                handleDrop(providers)
+                            }
+                            .gesture(cropDrag)
 
                         VStack(alignment: .leading, spacing: 8) {
                             Button("上傳圖片") { pickImage() }
                                 .disabled(busy)
-                            Text("支援 JPG、PNG、WEBP、GIF")
+                            Button("重設位置") {
+                                draft.cropX = nil
+                                draft.cropY = nil
+                            }
+                            .disabled(draft.cropX == nil && draft.cropY == nil)
+                            Text("拖曳圖片可調整顯示範圍\n可將圖片拖到左側區域\n支援 JPG、PNG、WEBP、GIF")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -255,21 +440,8 @@ struct EditView: View {
                     }
                     .padding(.vertical, 4)
                 }
-                
-                
 
-                Section("Steam") {
-                    HStack {
-                        TextField("Steam AppID（純數字）", text: binding(\.appid))
-                        Button(fetchLabel) { fetchSteam() }
-                            .disabled(busy)
-                    }
-                    Text(typedAppID == nil
-                         ? "未填 AppID：按「\(fetchLabel)」會用搜尋詞比對"
-                         : "已填 AppID：按「\(fetchLabel)」會用此 AppID 抓圖與說明")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+
 
                 Section("PC 遊戲（CrossOver）") {
                     HStack {
@@ -285,8 +457,6 @@ struct EditView: View {
                         Button("選擇…") { pickApp() }
                     }
                 }
-
-
             }
             .formStyle(.grouped)
 
@@ -324,7 +494,64 @@ struct EditView: View {
         }
         .padding(24)
         .frame(width: 680, height: 640)
+        .onAppear { loadPreview() }
     }
+
+    // MARK: - 圖片預覽與拖曳裁切
+
+    @ViewBuilder
+    private var previewImage: some View {
+        if let img = previewImg {
+            CroppedCover(image: img,
+                         cropX: draft.cropX ?? 0.5,
+                         cropY: draft.cropY ?? 0.5)
+        } else {
+            Rectangle()
+                .fill(Color.gray.opacity(0.15))
+                .overlay(Text("無圖片").foregroundStyle(.secondary))
+        }
+    }
+
+    /// 拖曳預覽圖時，依移動距離換算 cropX / cropY
+    private var cropDrag: some Gesture {
+        DragGesture()
+            .onChanged { v in
+                if dragStart == nil {
+                    dragStart = (draft.cropX ?? 0.5, draft.cropY ?? 0.5)
+                }
+                guard let img = previewImg, let start = dragStart else { return }
+                let ov = CroppedCover.overflow(for: img,
+                                               frame: CGSize(width: cardWidth, height: imageHeight))
+                if ov.width > 1 {
+                    draft.cropX = clamp01(start.0 - v.translation.width / ov.width)
+                }
+                if ov.height > 1 {
+                    draft.cropY = clamp01(start.1 - v.translation.height / ov.height)
+                }
+            }
+            .onEnded { _ in
+                dragStart = nil
+            }
+    }
+
+    /// 從磁碟載入預覽圖（只在換圖時呼叫，拖曳時不重讀檔案）
+    private func loadPreview() {
+        if let url = draft.imageURL {
+            previewImg = NSImage(contentsOf: url)
+        } else {
+            previewImg = nil
+        }
+    }
+
+    /// 所有換圖的入口都經過這裡：更新路徑、重設裁切、重新載入預覽
+    private func setImage(_ rel: String) {
+        draft.image = rel
+        draft.cropX = nil
+        draft.cropY = nil
+        loadPreview()
+    }
+
+    // MARK: - 綁定與選檔
 
     private func binding(_ keyPath: WritableKeyPath<GameItem, String?>) -> Binding<String> {
         Binding(
@@ -363,9 +590,30 @@ struct EditView: View {
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
         if let rel = store.copyImage(from: url) {
-            draft.image = rel
+            setImage(rel)
         }
     }
+
+    /// 接受拖入的圖片檔
+    private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
+        guard let provider = providers.first else { return false }
+        _ = provider.loadObject(ofClass: URL.self) { url, _ in
+            guard let url else { return }
+            let allowed = ["jpg", "jpeg", "png", "webp", "gif"]
+            guard allowed.contains(url.pathExtension.lowercased()) else {
+                Task { @MainActor in store.message = "僅支援 JPG、PNG、WEBP、GIF" }
+                return
+            }
+            Task { @MainActor in
+                if let rel = store.copyImage(from: url) {
+                    setImage(rel)
+                }
+            }
+        }
+        return true
+    }
+
+    // MARK: - Steam
 
     /// 有 AppID（編輯框中的值）：用它抓圖，說明以 Steam 為準。
     /// 無 AppID：用搜尋詞比對，說明只在目前為空時填入。
@@ -391,26 +639,26 @@ struct EditView: View {
             do {
                 let r = try await SteamService.fetch(appid: appid, searchTerm: term)
                 draft.appid = r.appid
-                draft.image = r.imageRel
+                setImage(r.imageRel)
 
                 var nameNote: String
                 if let en = r.englishName, !en.isEmpty {
                     draft.search = en
-                    nameNote = "英文名：\(en)"
+                    nameNote = "遊戲名稱（\(langName(settings.storeLanguage))）：\(en)"
                 } else {
-                    nameNote = "Steam 未提供英文名，搜尋詞未變更"
+                    nameNote = "Steam 未提供 遊戲名稱（\(langName(settings.storeLanguage))），未變更"
                 }
 
                 if let d = r.description, overwriteDesc || (draft.description ?? "").isEmpty {
                     draft.description = d
                 }
 
-                let langNote = "說明語言：\(langName(settings.descriptionLanguage))"
+                let langNote = "說明(\(langName(settings.descriptionLanguage)))"
                 if let name = r.matchedName, let score = r.score {
                     status = String(format: "比對到：%@（相似度 %.2f）。%@，%@，請按儲存",
                                     name, score, nameNote, langNote)
                 } else {
-                    status = "已更新圖片與說明。\(nameNote)，\(langNote)，請按儲存"
+                    status = "已更新。\(nameNote)，\(langNote)，請按儲存"
                 }
             } catch {
                 status = ""
@@ -419,6 +667,8 @@ struct EditView: View {
             busy = false
         }
     }
+
+    // MARK: - 儲存
 
     private func save() {
         var item = draft
@@ -463,3 +713,71 @@ struct EditView: View {
         return t.isEmpty ? nil : t
     }
 }
+
+
+
+import LocalAuthentication
+
+struct AuthPrompt: View {
+    let game: GameItem
+    let onSuccess: () -> Void
+    let onCancel: () -> Void
+
+    @State private var message = "正在驗證…"
+    @State private var failed = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Label("需要驗證身分", systemImage: "lock.fill")
+                .font(.title3.bold())
+            Text(game.name)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+
+            Text(message)
+                .font(.callout)
+                .foregroundStyle(failed ? .red : .secondary)
+
+            HStack {
+                Spacer()
+                Button("取消") { onCancel() }
+                    .keyboardShortcut(.cancelAction)
+                Button("重試") { authenticate() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!failed)
+            }
+        }
+        .padding(20)
+        .frame(width: 380)
+        .onAppear { authenticate() }
+    }
+
+    /// 使用 macOS 系統驗證：Touch ID、Apple Watch，或登入密碼
+    private func authenticate() {
+        let context = LAContext()
+        var error: NSError?
+        let policy: LAPolicy = .deviceOwnerAuthentication
+
+        guard context.canEvaluatePolicy(policy, error: &error) else {
+            failed = true
+            message = "無法使用系統驗證：\(error?.localizedDescription ?? "未知錯誤")"
+            return
+        }
+
+        failed = false
+        message = "請使用 Touch ID 或輸入登入密碼"
+        context.evaluatePolicy(policy, localizedReason: "編輯「\(game.name)」") { success, err in
+            DispatchQueue.main.async {
+                if success {
+                    onSuccess()
+                } else {
+                    failed = true
+                    message = (err as? LAError)?.code == .userCancel
+                        ? "已取消驗證"
+                        : "驗證失敗，請再試一次"
+                }
+            }
+        }
+    }
+}
+

@@ -21,11 +21,15 @@ struct GameItem: Codable, Identifiable, Hashable {
     var launch_count: Int?
     var last_launched: String?
     var favorite: Bool?
+    var locked: Bool?
+    var isLocked: Bool { locked ?? false }
+    var cropX: Double?          // 封面水平位置 0...1，nil 視為 0.5（置中）
+    var cropY: Double?          // 封面垂直位置 0...1，nil 視為 0.5（置中）
 
     enum CodingKeys: String, CodingKey {
         case name, link, image, description, search, appid
         case exe, exe_rel, bottle
-        case launch_count, last_launched, favorite
+        case launch_count, last_launched, favorite, cropX, cropY,locked
     }
 
     var isFavorite: Bool { favorite ?? false }
