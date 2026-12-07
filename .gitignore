@@ -16,3 +16,5 @@ xcuserdata/
 # 個人資料（不要上傳）
 games.json
 images/
+dist/
+dist/
