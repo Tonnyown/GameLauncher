@@ -1,0 +1,118 @@
+# GameLauncher
+
+一個 macOS 原生遊戲啟動器，用來整理與啟動本機的 PC 遊戲（透過 CrossOver）與 Mac App。
+使用 SwiftUI 製作，資料以 JSON 保存在本機，可以自動抓取 Steam 封面與說明。
+
+## 功能
+
+- **卡片式遊戲清單**：封面、名稱、說明、啟動次數與最後啟動時間
+- **兩種啟動方式**
+  - **EXE**：使用 CrossOver 的 wine 直接執行 Windows 遊戲，可指定 Bottle
+  - **APP**：啟動 Mac 應用程式（.app）
+  - 只設定其中一種時，只會顯示對應的按鈕
+- **★ 我的最愛**：置頂顯示，設為最愛時自動移到清單最前面
+- **Steam 整合**
+  - 依 AppID 抓取封面與說明，或用搜尋詞模糊比對 Steam
+  - 抓取後自動把搜尋詞更新為 Steam 英文名稱
+  - 說明語言與商店語言可在設定中選擇（English、繁體中文、簡體中文、日本語、한국어）
+- **圖片**：可上傳自訂封面，刪除遊戲時會一併清除未被使用的圖片
+- **設定（⌘,）**：CrossOver wine 路徑、預設 Bottle、資料夾位置、Steam 語言與地區、比對門檻、逾時秒數
+
+## 系統需求
+
+- macOS 14 以上（建議使用最新版）
+- Xcode 15 以上
+- [CrossOver](https://www.codeweavers.com/crossover)（只有需要執行 Windows 遊戲時才需要）
+
+## 安裝與執行
+
+1. 用 Xcode 開啟 `GameLauncher.xcodeproj`
+2. 選擇 **GameLauncher** Target，在 **Signing & Capabilities** 中設定你的 Team
+3. 按 **⌘R** 執行，或用 **Product → Archive** 產生正式版
+
+> 本專案已關閉 App Sandbox，以便讀取本機資料夾與啟動 CrossOver。
+
+## 資料位置
+
+預設資料夾為：
+
+```
+~/Library/Application Support/GameLauncher/
+├── games.json      # 遊戲清單
+└── images/         # 封面圖片
+```
+
+可在設定（⌘,）中更改資料夾位置。更改後需自行把檔案移到新位置，再按工具列的「重新載入」。
+
+### games.json 格式
+
+```json
+{
+  "apps": [
+    {
+      "name": "Dave the Diver",
+      "link": "/Applications/Dave the Diver.app",
+      "image": "images/1868140.jpg",
+      "description": "Dive into the Blue Hole...",
+      "search": "Dave the Diver",
+      "appid": "1868140",
+      "exe": "/Volumes/SSD/Games/Dave/Dave.exe",
+      "bottle": "Steam",
+      "launch_count": 3,
+      "last_launched": "2026-12-01 20:15:00",
+      "favorite": true
+    }
+  ]
+}
+```
+
+| 欄位 | 說明 |
+|---|---|
+| `name` | 顯示名稱 |
+| `link` | .app 完整路徑，可留空 |
+| `exe` | EXE 完整路徑，可留空 |
+| `bottle` | CrossOver Bottle 名稱，留空則使用設定中的預設值 |
+| `appid` | Steam AppID（純數字），用於抓圖與說明 |
+| `search` | Steam 搜尋詞，抓取後會更新為英文名稱 |
+| `image` | 封面相對路徑（相對於資料夾） |
+| `favorite` | 是否為最愛 |
+
+## 使用方式
+
+- **新增**：工具列的 ＋ 按鈕，新項目會放在最前面
+- **編輯**：卡片上的鉛筆圖示
+- **Steam 商店頁**：卡片上的連結圖示（需有 AppID）
+- **抓圖＆說明 / 更新**：編輯視窗中的按鈕
+  - 有 AppID：用 AppID 抓取，說明以 Steam 為準
+  - 沒有 AppID：用搜尋詞比對，說明只在為空時填入
+- **★ 最愛**：卡片左上的星號
+
+## 專案結構
+
+```
+GameLauncher/
+├── GameLauncherApp.swift   # App 進入點與設定視窗
+├── ContentView.swift       # 清單、卡片、編輯視窗
+├── Models.swift            # 資料模型與 GameStore
+├── Settings.swift          # 設定（UserDefaults）與設定畫面
+└── SteamService.swift      # Steam API 與模糊比對
+```
+
+## 已知限制
+
+- Steam 的 `appdetails` 與 `storesearch` 不是官方公開文件的 API，格式變動時可能需要調整。
+- 模糊比對使用 Levenshtein 距離，遊戲名稱差異很大時可能找不到，請改用 AppID。
+- 只支援本機檔案，不會自動掃描資料夾。
+- 目前沒有 Windows 遊戲的 CrossOver 執行狀態偵測，啟動後不會回報是否成功。
+
+## 授權與聲明
+
+本專案僅供個人學習與整理本機遊戲使用。
+
+- 遊戲封面與說明的版權屬於 Valve 與各遊戲發行商，請勿公開散布抓取的內容。
+- 本專案與 Valve、Steam、CodeWeavers、CrossOver 均無關聯。
+- Windows 遊戲請確保你擁有合法授權。
+
+## 授權條款
+
+MIT License（如需其他授權，請自行修改）。
