@@ -1,0 +1,10 @@
+/* 
+  InfoPlist.strings
+  Game Launcher
+
+  Created by tonny112 on 2026/12/8.
+  
+*/
+
+"CFBundleName" = "遊戲啟動器";
+"CFBundleDisplayName" = "遊戲啟動器";
