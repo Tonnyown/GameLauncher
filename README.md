@@ -273,6 +273,19 @@ GameLauncher/
 - 本專案與 Valve、Steam、CodeWeavers、CrossOver 均無關聯。
 - Windows 遊戲請確保你擁有合法授權。
 
+
+
+## Support
+
+If you find GameLauncher useful, you can support its development via PayPal:
+
+**[paypal.me/fAkram977](https://paypal.me/fAkram977)**
+
+Donations are voluntary and do not unlock features or create obligations.
+
+
+
+
 ## 授權條款
 
 MIT License（如需其他授權，請自行修改）。
