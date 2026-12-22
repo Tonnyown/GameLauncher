@@ -21,37 +21,11 @@ func clamp01(_ v: Double) -> Double {
 
 enum NavDir { case up, down, left, right }
 
-/// 焦點卡片的外框、放大與陰影，切換時有彈性動畫
-struct FocusEffect: ViewModifier {
-    let isFocused: Bool
-
-    func body(content: Content) -> some View {
-        content
-            .overlay(
-                RoundedRectangle(cornerRadius: 6)
-                    .stroke(isFocused ? Color.accentColor : Color.gray.opacity(0.25),
-                            lineWidth: isFocused ? 3 : 1)
-            )
-            .scaleEffect(isFocused ? 1.03 : 1.0)
-            .shadow(color: Color.accentColor.opacity(isFocused ? 0.35 : 0.08),
-                    radius: isFocused ? 10 : 2, y: isFocused ? 2 : 1)
-            .animation(.spring(response: 0.35, dampingFraction: 0.75), value: isFocused)
-    }
-}
-
 /// 量測視窗寬度
 struct WidthKey: PreferenceKey {
     static var defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         value = nextValue()
-    }
-}
-
-/// 收集每張卡片在捲動區中的 minY（網格的視窗翻頁使用）
-struct ItemPosKey: PreferenceKey {
-    static var defaultValue: [UUID: CGFloat] = [:]
-    static func reduce(value: inout [UUID: CGFloat], nextValue: () -> [UUID: CGFloat]) {
-        value.merge(nextValue()) { $1 }
     }
 }
 
@@ -68,7 +42,6 @@ struct CroppedCover: View {
         return (iw * scale, ih * scale)
     }
 
-    /// 放大後超出框的寬、高，拖曳時用來換算位置
     static func overflow(for image: NSImage, frame: CGSize) -> CGSize {
         let (dw, dh) = displaySize(image: image, frame: frame)
         return CGSize(width: dw - frame.width, height: dh - frame.height)
@@ -100,47 +73,51 @@ struct ContentView: View {
     @State private var dupItem: GameItem?
     @State private var pendingDrop: GameItem?
     @State private var exePick: ExePick?
+    @State private var batchDrafts: [ImportDraft]?
     @State private var query = ""
     @State private var tagFilter: Set<String> = []
 
-    // 鍵盤導覽
+    // 導覽與版面
     @State private var focusedID: UUID?
     @State private var gridCols = 3
     @State private var windowWidth: CGFloat = 1200
-    @State private var itemMinY: [UUID: CGFloat] = [:]
-    @State private var scrollPos = ScrollPosition(edge: .top)
+    @State private var windowHeight: CGFloat = 800
     @State private var viewportHeight: CGFloat = 800
+    @State private var scrollPos = ScrollPosition(edge: .top)
+    @State private var panelRotation = 0
     @FocusState private var listFocused: Bool
 
-    // 自動循環
+    // 計時器
+    ///private let rotateTicker = Timer.publish(every: 5, on: .main, in: .common).autoconnect()
+    private let ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
     @State private var lastActivity = Date()
     @State private var modalOpen = false
-    private let ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
-    
-    
-    @State private var batchDrafts: [ImportDraft]?
-    
+    /// 每欄最小寬度（含卡片），欄數依此整數計算
+    private let minColumnWidth: CGFloat = 400
+
     // MARK: 版面計算
 
-    /// 內容區可用寬度（扣掉左右 padding）
-    private var contentWidth: CGFloat {
-        max(0, windowWidth - 40)
-    }
+    private var contentWidth: CGFloat { max(0, windowWidth - 40) }
 
-    /// 一般卡片寬度：依欄數平均分配，不小於 0
+    /// 一般卡片寬度：依欄數平均分配
     private var gridCardWidth: CGFloat {
         let cols = CGFloat(max(1, gridCols))
         let gaps = (cols - 1) * 16
         return max(0, (contentWidth - gaps) / cols)
     }
 
-    /// 焦點卡片寬度：與一排一般卡片（含間距）同寬，且不超過內容區
-    private var focusWidth: CGFloat {
-        let cols = CGFloat(max(1, gridCols))
-        let rowWidth = gridCardWidth * cols + (cols - 1) * 16
-        return min(contentWidth, max(cardWidth, rowWidth))
+    /// 焦點面板高度：視窗 40%，最高 450
+    private var panelHeight: CGFloat {
+        min(450, windowHeight * 0.4)
     }
+
+    /// 網格每一列（含間距）的高度，用於翻頁
+    private var gridRowHeight: CGFloat {
+        cardHeight + 20 + 16
+    }
+
+    // MARK: 篩選與排序
 
     /// 所有遊戲使用過的標籤，依出現次數由多到少
     private var allTags: [String] {
@@ -153,19 +130,13 @@ struct ContentView: View {
         return counts.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
             .map(\.key)
     }
-    
-    // MARK: 篩選與排序
 
-    /// 隱藏的遊戲除非暫時顯示，否則不參與主畫面與搜尋；搜尋比對名稱或說明，不分大小寫
-    /// 隱藏的遊戲除非暫時顯示，否則不參與主畫面與搜尋
-    /// 搜尋比對名稱或說明（不分大小寫）；標籤篩選為獨立的交集條件
+    /// 隱藏的遊戲除非暫時顯示，否則不參與；搜尋比對名稱或說明（不分大小寫）；標籤為交集條件
     private func matches(_ game: GameItem) -> Bool {
         if game.isHidden && !settings.showHiddenNow { return false }
-
         if !tagFilter.isEmpty, !Set(game.tags ?? []).isSuperset(of: tagFilter) {
             return false
         }
-
         let q = query.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else { return true }
         return game.name.localizedCaseInsensitiveContains(q)
@@ -176,7 +147,7 @@ struct ContentView: View {
         store.apps.filter { $0.isFavorite && matches($0) }
     }
 
-    /// 全部遊戲：NEW 置頂，其餘保持 games.json 順序（單次遍歷）
+    /// 全部遊戲：NEW 置頂，其餘依第一個標籤排序（單次遍歷）
     var others: [GameItem] {
         var fresh: [GameItem] = []
         var older: [GameItem] = []
@@ -194,42 +165,79 @@ struct ContentView: View {
         [favorites, others].filter { !$0.isEmpty }
     }
 
-    // MARK: 排版
-
-    /// 並排排版：焦點卡片獨佔一列，其餘卡片依欄數靠左分列
     private func layoutRows(_ items: [GameItem]) -> [[GameItem]] {
-        let cols = max(1, gridCols)
-        var rows: [[GameItem]] = []
-        var buffer: [GameItem] = []
-
-        func flush() {
-            var i = 0
-            while i < buffer.count {
-                let end = min(i + cols, buffer.count)
-                rows.append(Array(buffer[i..<end]))
-                i = end
-            }
-            buffer.removeAll()
+        let cols = max(1, settings.gridColumns)
+        return stride(from: 0, to: items.count, by: cols).map {
+            Array(items[$0..<min($0 + cols, items.count)])
         }
-
-        for game in items {
-            if game.id == focusedID {
-                flush()
-                rows.append([game])
-            } else {
-                buffer.append(game)
-            }
-        }
-        flush()
-        return rows
     }
 
-    /// 所有分區的排版列（依畫面順序），供網格的上下左右移動使用
     private func allGridRows() -> [[GameItem]] {
         navSections.flatMap { layoutRows($0) }
     }
 
-    // MARK: 焦點
+    // MARK: 焦點面板
+
+    /// 面板目前顯示的項目：依 panelRotation 在所有項目中輪播
+    /// 面板項目：每次輪播隨機挑選，兩格不重複，且與上一輪不同
+    @State private var panelPicks: [UUID] = []
+    @State private var panelHistory: [[UUID]] = []   // 已顯示過的組合
+    @State private var panelIndex: Int = -1          // 目前位於歷史的哪一筆；-1 表示最新
+
+    private var panelGames: [GameItem] {
+        let flat = navSections.flatMap { $0 }
+        let count = min(panelCount, flat.count)
+        guard count > 0 else { return [] }
+        let byID = Dictionary(uniqueKeysWithValues: flat.map { ($0.id, $0) })
+        let picked = panelPicks.compactMap { byID[$0] }
+        return picked.count == count ? picked : []
+    }
+
+
+    
+    /// 前進：若處於歷史中間，先走向歷史下一筆；否則隨機抽新的一組
+    private func panelNext() {
+        if panelIndex >= 0, panelIndex < panelHistory.count - 1 {
+            panelIndex += 1
+            panelPicks = panelHistory[panelIndex]
+            return
+        }
+        // 抽新組
+        let flat = navSections.flatMap { $0 }
+        guard !flat.isEmpty else { panelPicks = []; return }
+        let count = min(panelCount, flat.count)
+        let previous = Set(panelPicks)
+        var pool = flat.filter { !previous.contains($0.id) }
+        if pool.count < count { pool = flat }
+        let picks = Array(pool.shuffled().prefix(count)).map(\.id)
+
+        panelPicks = picks
+        panelHistory.append(picks)
+        if panelHistory.count > 50 { panelHistory.removeFirst() }
+        panelIndex = -1
+    }
+
+    /// 回放：回到上一組（歷史中往前）
+    private func panelPrev() {
+        guard panelHistory.count >= 2 else { return }
+        if panelIndex == -1 {
+            panelIndex = panelHistory.count - 2
+        } else if panelIndex > 0 {
+            panelIndex -= 1
+        } else {
+            return
+        }
+        panelPicks = panelHistory[panelIndex]
+    }
+    
+    /// 面板可同時顯示的格數：兩格需要的寬度超過可視區域時減為一格
+    private var panelCount: Int {
+        let twoCellWidth: CGFloat = 900 + 12   // 與 FocusPanel 的 maxPanelWidth 與間距一致
+        let available = contentWidth
+        return available >= twoCellWidth ? 2 : 1
+    }
+
+    // MARK: 焦點與鍵盤
 
     /// 焦點不存在（例如被搜尋過濾掉）時，移到第一筆
     private func ensureFocus() {
@@ -246,6 +254,9 @@ struct ContentView: View {
 
     private func setFocus(_ id: UUID) {
         withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+            if let fi = navSections.flatMap({ $0 }).firstIndex(where: { $0.id == id }) {
+                panelRotation = fi
+            }
             focusedID = id
         }
     }
@@ -254,11 +265,9 @@ struct ContentView: View {
         lastActivity = Date()
     }
 
-    // MARK: 方向鍵
-
-    private func move(_ dir: NavDir, proxy: ScrollViewProxy) {
+    /// 方向鍵：橫列依清單順序；網格依實際排版
+    private func move(_ dir: NavDir) {
         if settings.listLayout {
-            // 橫列：上下依清單順序移動
             let flat = navSections.flatMap { $0 }
             guard !flat.isEmpty else { return }
             guard let id = focusedID,
@@ -267,17 +276,13 @@ struct ContentView: View {
                 return
             }
             switch dir {
-            case .up:
-                if fi > 0 { setFocus(flat[fi - 1].id) }
-            case .down:
-                if fi + 1 < flat.count { setFocus(flat[fi + 1].id) }
-            default:
-                break
+            case .up:   if fi > 0 { setFocus(flat[fi - 1].id) }
+            case .down: if fi + 1 < flat.count { setFocus(flat[fi + 1].id) }
+            default:    break
             }
             return
         }
 
-        // 網格：依實際排版（含焦點列）移動
         let rows = allGridRows()
         guard !rows.isEmpty else { return }
         guard let id = focusedID,
@@ -305,17 +310,15 @@ struct ContentView: View {
         }
     }
 
-    // MARK: Home / End / Page
-
-    /// 橫列：Home / End 移到第一筆或最後一筆（依焦點）
-    private func jumpTo(first: Bool) {
+    /// 橫列：Home / End 依焦點
+    private func jumpToFocusEdge(first: Bool) {
         let flat = navSections.flatMap { $0 }
         guard let target = first ? flat.first : flat.last else { return }
         setFocus(target.id)
     }
 
     /// 橫列：Page Up / Page Down 依焦點移動約 6 筆
-    private func page(_ dir: NavDir) {
+    private func pageByFocus(_ dir: NavDir) {
         let flat = navSections.flatMap { $0 }
         guard !flat.isEmpty else { return }
         guard let id = focusedID,
@@ -323,57 +326,38 @@ struct ContentView: View {
             setFocus(flat[0].id)
             return
         }
-        let next = dir == .down
-            ? min(fi + 6, flat.count - 1)
-            : max(fi - 6, 0)
+        let next = dir == .down ? min(fi + 6, flat.count - 1) : max(fi - 6, 0)
         setFocus(flat[next].id)
     }
 
-    /// 網格：每一「列」（含間距）的高度，用來換算翻頁距離
-    private var gridRowHeight: CGFloat {
-        cardHeight + 20 + 16   // 卡片高 + 頂部留白 + 列間距
-    }
-
-
-
-    /// Home / End：網格以捲動為準，橫列以焦點為準
-    /// Home / End：網格直接捲到頂端或底端；橫列以焦點為準
-    private func viewportJump(first: Bool, proxy: ScrollViewProxy) {
-        if settings.listLayout {
-            jumpTo(first: first)
-            return
-        }
-        if first {
-            withAnimation(.easeInOut(duration: 0.3)) {
-                scrollPos.scrollTo(edge: .top)
-            }
-        } else {
-            withAnimation(.easeInOut(duration: 0.3)) {
-                scrollPos.scrollTo(edge: .bottom)
-            }
+    /// 網格 Home / End：直接捲到頂端或底端
+    private func gridJump(first: Bool) {
+        withAnimation(.easeInOut(duration: 0.3)) {
+            scrollPos.scrollTo(edge: first ? .top : .bottom)
         }
     }
 
-    /// Page Up / Page Down：網格依視窗高度翻頁，橫列以焦點為準
-    /// 網格 Page Up / Page Down：依視窗高度翻頁，直接設定捲動偏移
-    private func viewportPage(_ dir: NavDir, proxy: ScrollViewProxy) {
-        if settings.listLayout {
-            page(dir)
-            return
-        }
+    /// 網格 Page Up / Page Down：依視窗高度直接設定捲動偏移
+    private func gridPage(_ dir: NavDir) {
         let pageHeight = max(gridRowHeight, viewportHeight - gridRowHeight)
         let current = scrollPos.point?.y ?? 0
         let delta = dir == .down ? pageHeight : -pageHeight
         let newY = max(0, current + delta)
-
         withAnimation(.easeInOut(duration: 0.3)) {
             scrollPos.scrollTo(y: newY)
         }
     }
 
-    // MARK: Enter
+    /// Home / End / Page 的統一入口
+    private func navHome(first: Bool) {
+        if settings.listLayout { jumpToFocusEdge(first: first) } else { gridJump(first: first) }
+    }
 
-    /// Enter：Full 版優先啟動 EXE（若存在），否則啟動 APP；上鎖或沒有可啟動項目時提示音
+    private func navPage(_ dir: NavDir) {
+        if settings.listLayout { pageByFocus(dir) } else { gridPage(dir) }
+    }
+
+    /// Enter：Full 版優先 EXE，否則 APP；上鎖或沒有可啟動項目時提示音
     private func activateFocused() {
         guard let id = focusedID,
               let game = store.apps.first(where: { $0.id == id }),
@@ -396,23 +380,26 @@ struct ContentView: View {
 
     // MARK: 自動循環
 
-    /// 每秒檢查：超過設定秒數無操作，就把焦點移到下一個項目
+    /// 每秒檢查：開關開啟、非彈窗狀態，且閒置時間達到設定秒數，就同時移動焦點並隨機換面板
     private func autoCycleTick() {
         guard settings.autoCycleEnabled, !modalOpen else { return }
         let idle = Date().timeIntervalSince(lastActivity)
         guard idle >= settings.autoCycleSeconds else { return }
 
+        // 移動焦點到下一個項目
         let flat = navSections.flatMap { $0 }
-        guard !flat.isEmpty else { return }
-
-        let nextIndex: Int
-        if let id = focusedID, let fi = flat.firstIndex(where: { $0.id == id }) {
-            nextIndex = (fi + 1) % flat.count
-        } else {
-            nextIndex = 0
+        if !flat.isEmpty {
+            let nextIndex: Int
+            if let id = focusedID, let fi = flat.firstIndex(where: { $0.id == id }) {
+                nextIndex = (fi + 1) % flat.count
+            } else {
+                nextIndex = 0
+            }
+            setFocus(flat[nextIndex].id)
         }
 
-        setFocus(flat[nextIndex].id)
+        // 隨機換面板項目
+        panelNext()
         lastActivity = Date()
     }
 
@@ -421,46 +408,51 @@ struct ContentView: View {
     var body: some View {
         listArea
             .background(Color(nsColor: .windowBackgroundColor))
-            .background(widthReader)
-            .onPreferenceChange(WidthKey.self) { w in
-                updateLayout(width: w)
+            .background(sizeReader)
+            .onPreferenceChange(WindowSizeKey.self) { s in
+                updateLayout(size: s)
             }
             .onAppear {
-                ensureFocus()
-                listFocused = true
+                DispatchQueue.main.async {
+                    ensureFocus()
+                    listFocused = true
+                    if panelPicks.isEmpty { panelNext() }
+                }
             }
             .onChange(of: query) { _, _ in
-                            DispatchQueue.main.async { ensureFocus() }
-                        }
-            .onChange(of: store.apps.count) { _, _ in
                 DispatchQueue.main.async { ensureFocus() }
+            }
+            .onChange(of: tagFilter) { _, _ in
+                DispatchQueue.main.async { ensureFocus() }
+            }
+            .onChange(of: store.apps.count) { _, _ in
+                DispatchQueue.main.async {
+                    ensureFocus()
+                    panelNext()
+                }
                 StorageCache.clear()
             }
             .onChange(of: settings.listLayout) { _, _ in
-                            DispatchQueue.main.async { ensureFocus() }
-                        }
-            .onDrop(of: [.fileURL], isTargeted: nil) { providers in
-                handleAppDrop(providers)
+                DispatchQueue.main.async { ensureFocus() }
+            }
+            .onChange(of: target?.id) { _, _ in
+                modalOpen = target != nil || authItem != nil
+            }
+            .onChange(of: authItem?.id) { _, _ in
+                modalOpen = target != nil || authItem != nil
             }
             .onReceive(NotificationCenter.default.publisher(for: .openAddWithApp)) { note in
-                if let url = note.object as? URL {
-                    openAddEditor(dropped: url)
-                }
+                if let url = note.object as? URL { openAddEditor(dropped: url) }
             }
             .onReceive(NotificationCenter.default.publisher(for: .modalState)) { note in
                 modalOpen = (note.object as? Bool) ?? false
             }
-            .onReceive(ticker) { _ in
-                autoCycleTick()
-            }
-            .onChange(of: target?.id) { _, v in
-                modalOpen = (v != nil) || (authItem != nil)
-            }
-            .onChange(of: authItem?.id) { _, v in
-                modalOpen = (v != nil) || (target != nil)
+            .onReceive(ticker) { _ in autoCycleTick() }
+            ///.onReceive(rotateTicker) { _ in panelNext() }
+            .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+                handleAppDrop(providers)
             }
             .toolbar { toolbarContent }
-        
             .sheet(isPresented: Binding(
                 get: { batchDrafts != nil },
                 set: { if !$0 { batchDrafts = nil } }
@@ -507,20 +499,20 @@ struct ContentView: View {
             }
     }
 
-    /// 更新視窗寬度與欄數的量測值
-    private func updateLayout(width w: CGFloat) {
-        guard w > 0 else { return }
-        DispatchQueue.main.async {
-            if abs(w - windowWidth) > 0.5 {
-                windowWidth = w
-            }
+    /// 量測整個視窗尺寸，延後寫入狀態
+    private var sizeReader: some View {
+        GeometryReader { geo in
+            Color.clear.preference(key: WindowSizeKey.self, value: geo.size)
         }
     }
-    
-    private var widthReader: some View {
-        GeometryReader { geo in
-            Color.clear
-                .preference(key: WidthKey.self, value: geo.size.width)
+
+    private func updateLayout(size s: CGSize) {
+        guard s.width > 0 else { return }
+        DispatchQueue.main.async {
+            let oldCount = panelCount
+            if abs(s.width - windowWidth) > 0.5 { windowWidth = s.width }
+            if abs(s.height - windowHeight) > 0.5 { windowHeight = s.height }
+            if panelCount != oldCount { panelNext() }
         }
     }
 
@@ -539,8 +531,21 @@ struct ContentView: View {
                 }
             )
             .safeAreaInset(edge: .top, spacing: 0) {
-                searchBar
-                    .background(.bar)
+                VStack(spacing: 0) {
+                    searchBar
+
+                    if !panelGames.isEmpty {
+                        FocusPanel(games: panelGames,
+                                   height: panelHeight,
+                                   canGoBack: panelIndex > 0 || (panelIndex == -1 && panelHistory.count >= 2),
+                                   onPrev: { markActivity(); panelPrev() },
+                                   onNext: { markActivity(); panelNext() },
+                                   onFocus: { focusItem($0) },
+                                   onEdit: { requestEdit($0) })
+                    }
+                    
+                }
+                .background(.bar)
             }
             .focusable()
             .focusEffectDisabled()
@@ -555,18 +560,17 @@ struct ContentView: View {
                 markActivity()
                 return .ignored
             }
-            .onKeyPress(.upArrow) { move(.up, proxy: proxy); return .handled }
-            .onKeyPress(.downArrow) { move(.down, proxy: proxy); return .handled }
-            .onKeyPress(.leftArrow) { move(.left, proxy: proxy); return .handled }
-            .onKeyPress(.rightArrow) { move(.right, proxy: proxy); return .handled }
+            .onKeyPress(.upArrow) { move(.up); return .handled }
+            .onKeyPress(.downArrow) { move(.down); return .handled }
+            .onKeyPress(.leftArrow) { move(.left); return .handled }
+            .onKeyPress(.rightArrow) { move(.right); return .handled }
             .onKeyPress(.return) { activateFocused(); return .handled }
-            .onKeyPress(.home) { viewportJump(first: true, proxy: proxy); return .handled }
-            .onKeyPress(.end) { viewportJump(first: false, proxy: proxy); return .handled }
-            .onKeyPress(.pageDown) { viewportPage(.down, proxy: proxy); return .handled }
-            .onKeyPress(.pageUp) { viewportPage(.up, proxy: proxy); return .handled }
+            .onKeyPress(.home) { navHome(first: true); return .handled }
+            .onKeyPress(.end) { navHome(first: false); return .handled }
+            .onKeyPress(.pageDown) { navPage(.down); return .handled }
+            .onKeyPress(.pageUp) { navPage(.up); return .handled }
         }
     }
-    
 
     private var listBody: some View {
         let favs = favorites
@@ -585,24 +589,16 @@ struct ContentView: View {
         .padding(.bottom, 20)
     }
 
-    /// 沒有結果時的提示文字
     private var emptyMessageView: some View {
-        let message: String
-        if query.isEmpty {
-            message = tr("empty.none")
-        } else {
-            message = tr("empty.noMatch", query)
-        }
-        return Text(message)
+        Text(query.isEmpty ? tr("empty.none") : tr("empty.noMatch", query))
             .font(.title2)
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .center)
             .padding(.top, 40)
     }
+
     private var searchBar: some View {
         VStack(spacing: 0) {
-            
-            
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .font(.title3)
@@ -611,7 +607,6 @@ struct ContentView: View {
                 TextField(tr("search.placeholder"), text: $query)
                     .textFieldStyle(.plain)
                     .font(.title3)
-                    ///.onSubmit { activateFocused() }
                     .onKeyPress(.downArrow) {
                         listFocused = true
                         ensureFocus()
@@ -646,7 +641,6 @@ struct ContentView: View {
         }
     }
 
-    /// 目前啟用的標籤篩選，點選可移除
     private var tagFilterBar: some View {
         HStack(spacing: 8) {
             ForEach(tagFilter.sorted(), id: \.self) { tag in
@@ -669,13 +663,11 @@ struct ContentView: View {
         .padding(.horizontal, 20)
         .padding(.top, 8)
     }
-    // MARK: 工具列與對話框
+
+    // MARK: 工具列
 
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
-        
-        
-        
         ToolbarItem {
             Menu {
                 if allTags.isEmpty {
@@ -708,9 +700,16 @@ struct ContentView: View {
             }
             .help(tr("filter.help"))
         }
-        
-        
-        
+
+        ToolbarItem {
+            Picker(tr("grid.cols"), selection: $settings.gridColumns) {
+                ForEach(1...4, id: \.self) { n in
+                    Text(tr("grid.cols.n", n)).tag(n)
+                }
+            }
+            .help(tr("grid.cols"))
+        }
+/*
         ToolbarItem {
             Picker(tr("toolbar.layout"), selection: $settings.listLayout) {
                 Label(tr("layout.grid"), systemImage: "square.grid.2x2").tag(false)
@@ -719,28 +718,17 @@ struct ContentView: View {
             .pickerStyle(.segmented)
             .help(tr("help.layout"))
         }
-   
-        
-        
-        
-        
-
+*/
         ToolbarItem {
             Menu {
-                Button {
-                    store.exportBackupZip()
-                } label: {
+                Button { store.exportBackupZip() } label: {
                     Label(tr("toolbar.backup"), systemImage: "square.and.arrow.up")
                 }
-                Button {
-                    store.importBackupZip()
-                } label: {
+                Button { store.importBackupZip() } label: {
                     Label(tr("toolbar.restore"), systemImage: "square.and.arrow.down")
                 }
                 Divider()
-                Button(role: .destructive) {
-                    store.clearAllData()
-                } label: {
+                Button(role: .destructive) { store.clearAllData() } label: {
                     Label(tr("toolbar.clearData"), systemImage: "trash")
                 }
             } label: {
@@ -750,9 +738,7 @@ struct ContentView: View {
         }
 
         ToolbarItem {
-            Button {
-                store.load()
-            } label: {
+            Button { store.load() } label: {
                 Label(tr("toolbar.reload"), systemImage: "arrow.clockwise")
             }
         }
@@ -765,6 +751,8 @@ struct ContentView: View {
             }
         }
     }
+
+    // MARK: 對話框綁定
 
     private var messageBinding: Binding<Bool> {
         Binding(
@@ -846,6 +834,54 @@ struct ContentView: View {
         return true
     }
 
+    /// 依類型分流：單一項目走原本流程；多個或資料夾進入批次
+    @MainActor
+    private func routeDropped(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        if urls.count == 1 {
+            openAddEditor(dropped: urls[0])
+            return
+        }
+        for app in urls where app.pathExtension.lowercased() == "app" {
+            openAddEditor(dropped: app)
+        }
+        let rest = urls.filter { $0.pathExtension.lowercased() != "app" }
+        guard !rest.isEmpty else { return }
+        #if FULL_VERSION
+        guard settings.crossOverEnabled else {
+            store.message = tr("drop.exeDisabled")
+            return
+        }
+        batchImport(rest)
+        #else
+        store.message = tr("drop.unsupported")
+        #endif
+    }
+
+    /// 掃描並開啟批次預覽，依序比對 Steam
+    @MainActor
+    private func batchImport(_ items: [URL]) {
+        let folders = items.map { url -> URL in
+            url.pathExtension.lowercased() == "exe" ? url.deletingLastPathComponent() : url
+        }
+        let unique = Array(Set(folders)).sorted { $0.path < $1.path }
+        batchDrafts = BatchImporter.scan(unique)
+        Task { await runBatchMatching() }
+    }
+
+    @MainActor
+    private func runBatchMatching() async {
+        guard let initial = batchDrafts else { return }
+        for index in initial.indices {
+            guard let current = batchDrafts?[index] else { continue }
+            if current.status == .needsChoice || current.status == .noExe { continue }
+            let updated = await BatchImporter.matchSteam(current)
+            if batchDrafts?.indices.contains(index) == true {
+                batchDrafts?[index] = updated
+            }
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+        }
+    }
 
     /// 把有勾選且有執行檔的草稿寫入 games.json，已存在的路徑略過
     @MainActor
@@ -871,74 +907,11 @@ struct ContentView: View {
         store.message = tr("batch.done", added, skipped)
     }
 
-    /// 掃描並開啟批次預覽；需要選擇的先提示，其餘在預覽中一併比對
-    @MainActor
-    private func batchImport(_ items: [URL]) {
-        // 只保留資料夾與 .exe；資料夾內的 exe 由 BatchImporter 掃描
-        let folders = items.map { url -> URL in
-            if url.pathExtension.lowercased() == "exe" {
-                return url.deletingLastPathComponent()
-            }
-            return url
-        }
-        let unique = Array(Set(folders)).sorted { $0.path < $1.path }
-        let drafts = BatchImporter.scan(unique)
-        batchDrafts = drafts
-        Task { await runBatchMatching() }
-    }
-
-    /// 依序比對 Steam，每筆完成就更新預覽（不阻塞畫面）
-    @MainActor
-    private func runBatchMatching() async {
-        guard let initial = batchDrafts else { return }
-        for index in initial.indices {
-            guard batchDrafts?[index].status == .pending
-               || batchDrafts?[index].exe != nil else { continue }
-            guard let current = batchDrafts?[index] else { continue }
-            if current.status == .needsChoice || current.status == .noExe { continue }
-            let updated = await BatchImporter.matchSteam(current)
-            if batchDrafts?.indices.contains(index) == true {
-                batchDrafts?[index] = updated
-            }
-            try? await Task.sleep(nanoseconds: 1_200_000_000)   // 避免連續請求過快
-        }
-    }
-
-    /// 依類型分流：.app 與單一項目沿用原本流程；多個或資料夾進入批次
-    @MainActor
-    private func routeDropped(_ urls: [URL]) {
-        guard !urls.isEmpty else { return }
-        let apps = urls.filter { $0.pathExtension.lowercased() == "app" }
-        let rest = urls.filter { $0.pathExtension.lowercased() != "app" }
-
-        if urls.count == 1 {
-            openAddEditor(dropped: urls[0])
-            return
-        }
-        for app in apps {
-            openAddEditor(dropped: app)   // 多個 .app 仍逐一詢問重複，避免誤判
-        }
-        if !rest.isEmpty {
-            #if FULL_VERSION
-            guard settings.crossOverEnabled else {
-                store.message = tr("drop.exeDisabled")
-                return
-            }
-            batchImport(rest)
-            #else
-            store.message = tr("drop.unsupported")
-            #endif
-        }
-    }
-    
-    
-    /// 依檔案類型預填新增視窗；若已存在相同路徑，改為詢問
     /// 依拖入的項目類型預填新增視窗；已存在相同路徑時改為詢問
     @MainActor
     func openAddEditor(dropped url: URL) {
         let ext = url.pathExtension.lowercased()
 
-        // .app 本身也是資料夾，所以必須先判斷副檔名
         if ext == "app" {
             if let existing = store.apps.first(where: { $0.expandedLink == url.path }) {
                 askDuplicate(existing, newItem: makeAppItem(url))
@@ -981,7 +954,7 @@ struct ContentView: View {
         #endif
     }
 
-    /// 拖入資料夾：掃描 .exe；只有一個就直接使用，多個則讓使用者選擇
+    /// 拖入資料夾：只有一個 exe 直接使用，多個則讓使用者選擇
     @MainActor
     private func handleFolderDrop(_ folder: URL) {
         guard settings.crossOverEnabled else {
@@ -990,16 +963,13 @@ struct ContentView: View {
         }
         let exes = ExeScanner.scan(folder)
         switch exes.count {
-        case 0:
-            store.message = tr("folder.noExe", folder.lastPathComponent)
-        case 1:
-            openEditorForFolder(folder, exe: exes[0])
-        default:
-            exePick = ExePick(folder: folder, exes: exes)
+        case 0: store.message = tr("folder.noExe", folder.lastPathComponent)
+        case 1: openEditorForFolder(folder, exe: exes[0])
+        default: exePick = ExePick(folder: folder, exes: exes)
         }
     }
 
-    /// 以資料夾名稱預填，記錄遊戲目錄，並自動用名稱搜尋 Steam AppID
+    /// 以資料夾名稱預填，記錄遊戲目錄，並自動搜尋 Steam AppID
     @MainActor
     private func openEditorForFolder(_ folder: URL, exe: URL) {
         let name = ExeScanner.gameName(from: folder)
@@ -1041,7 +1011,6 @@ struct ContentView: View {
     }
     #endif
 
-    /// 顯示重複提示，讓使用者選擇開啟既有項目或仍然新增
     private func askDuplicate(_ existing: GameItem, newItem: GameItem) {
         dupItem = existing
         pendingDrop = newItem
@@ -1049,16 +1018,21 @@ struct ContentView: View {
 
     // MARK: 分區與清單
 
-    /// 單一卡片：一般寬度依 gridCardWidth，焦點時展開為 focusWidth
-    private func cardView(_ game: GameItem) -> some View {
-        GameCard(game: game,
+    /// 單一網格卡片
+    private func itemView(_ game: GameItem) -> some View {
+        ItemCard(game: game,
                  isFocused: focusedID == game.id,
-                 normalWidth: gridCardWidth,
-                 expandedWidth: focusWidth,
+                 width: itemWidth,
+                 horizontal: settings.gridColumns == 1,
                  onFocus: { focusItem(game.id) },
                  onEdit: { requestEdit(game) })
-            .padding(.top, 20)
             .id(game.id)
+    }
+    /// 每個項目寬度：依欄數平均分配內容區
+    private var itemWidth: CGFloat {
+        let cols = CGFloat(max(1, settings.gridColumns))
+        let gaps = (cols - 1) * 16
+        return max(0, (contentWidth - gaps) / cols)
     }
 
     private func section(_ title: String, items: [GameItem]) -> some View {
@@ -1066,29 +1040,17 @@ struct ContentView: View {
             Text(title)
                 .font(.title3.bold())
                 .foregroundStyle(.secondary)
-
-            if settings.listLayout {
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    ForEach(items) { game in
-                        GameRow(game: game, isFocused: focusedID == game.id,
-                                onFocus: { focusItem(game.id) },
-                                onEdit: { requestEdit(game) })
-                            .id(game.id)
-                    }
-                }
-            } else {
-                LazyVStack(alignment: .center, spacing: 16) {
-                    ForEach(Array(layoutRows(items).enumerated()), id: \.offset) { _, row in
-                        HStack(alignment: .top, spacing: 16) {
-                            ForEach(row) { game in
-                                cardView(game)
-                            }
+            LazyVStack(alignment: .center, spacing: 16) {
+                ForEach(Array(layoutRows(items).enumerated()), id: \.offset) { _, row in
+                    HStack(alignment: .top, spacing: 16) {
+                        ForEach(row) { game in
+                            itemView(game)
                         }
-                        .frame(maxWidth: .infinity, alignment: .center)
                     }
+                    .frame(maxWidth: .infinity, alignment: .center)
                 }
-                .frame(maxWidth: .infinity)
             }
+            .frame(maxWidth: .infinity)
         }
     }
 }
@@ -1100,7 +1062,234 @@ extension Notification.Name {
 
 extension ImportDraft.Status: Equatable {}
 
-// MARK: - 並排卡片
+
+
+
+
+
+
+
+
+
+
+struct ItemCard: View {
+    @ObservedObject private var settings = AppSettings.shared
+    @EnvironmentObject var store: GameStore
+
+    let game: GameItem
+    var isFocused: Bool = false
+    var width: CGFloat = cardWidth
+    var horizontal: Bool = false        // 1 欄時為 true
+    var onFocus: () -> Void = {}
+    let onEdit: () -> Void
+
+    private var compact: Bool { !horizontal && width < 260 }
+
+    var body: some View {
+        Group {
+            if horizontal {
+                horizontalLayout
+            } else {
+                verticalLayout
+            }
+        }
+        .background(Color(nsColor: .controlBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .stroke(isFocused ? Color.accentColor : Color.gray.opacity(0.25),
+                        lineWidth: isFocused ? 3 : 1)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 6))
+        .onTapGesture { onFocus() }
+    }
+
+    // MARK: 直向（2 欄以上）
+
+    private var verticalLayout: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if !compact {
+                ZStack(alignment: .bottomLeading) {
+                    cover(width: width, height: min(imageHeight, width * 9 / 16))
+                    StorageBadge(game: game).padding(8)
+                }
+            }
+            info
+                .padding(12)
+        }
+        .frame(width: width, alignment: .topLeading)
+        .overlay(alignment: .topLeading) { favoriteButton.padding(8) }
+        .overlay(alignment: .topTrailing) { if !game.isLocked { editButton.padding(8) } }
+    }
+
+    // MARK: 橫向（1 欄，同 GameRow 佈局）
+
+    private var horizontalLayout: some View {
+        let coverH: CGFloat = isFocused ? 200 : 140
+        let coverW = min(width * 0.32, coverH * 16 / 9)
+        return HStack(alignment: .center, spacing: 14) {
+            ZStack(alignment: .bottomLeading) {
+                cover(width: coverW, height: coverH)
+                StorageBadge(game: game).padding(6)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+
+            info
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            VStack(spacing: 8) {
+                favoriteButton
+                if !game.isLocked { editButton }
+                steamLink
+            }
+            .padding(.leading, 4)
+        }
+        .padding(12)
+        .frame(width: width, alignment: .leading)
+        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: isFocused)
+    }
+
+    // MARK: 共用內容
+
+    private var info: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(game.name)
+                    .font(.system(size: settings.nameSize, weight: .bold))
+                    .lineLimit(1)
+                if game.isNew {
+                    Text(tr("badge.new"))
+                        .font(.caption.bold())
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.accentColor, in: Capsule())
+                        .foregroundStyle(.white)
+                        .fixedSize()
+                }
+                if game.isLocked {
+                    Image(systemName: "lock.fill").font(.caption).foregroundStyle(.secondary)
+                }
+                if game.isHidden {
+                    Image(systemName: "eye.slash").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if let tags = game.tags, !tags.isEmpty {
+                Text(tags.prefix(horizontal ? 4 : 3).joined(separator: " · "))
+                    .font(.system(size: settings.descSize - 1))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            if let d = game.description, !d.isEmpty {
+                Text(d)
+                    .font(.system(size: settings.descSize))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(horizontal ? 2 : (compact ? 1 : 3))
+            }
+            Text(tr("card.stats", game.launch_count ?? 0,
+                    game.last_launched ?? tr("stats.never")))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+
+            if !horizontal {
+                buttonRow
+            } else {
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    launchButtons
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var buttonRow: some View {
+        HStack(spacing: 6) {
+            steamLink
+            Spacer(minLength: 0)
+            launchButtons
+        }
+    }
+
+    @ViewBuilder
+    private var launchButtons: some View {
+        if !game.isLocked {
+            #if FULL_VERSION
+            if game.hasEXE {
+                Button("EXE") { store.launchEXE(id: game.id) }
+                    .buttonStyle(.borderedProminent).tint(.blue)
+                    .controlSize(horizontal ? .large : .regular)
+            }
+            #endif
+            if game.hasApp {
+                Button("APP") { store.launchApp(id: game.id) }
+                    .buttonStyle(.borderedProminent).tint(.indigo)
+                    .controlSize(horizontal ? .large : .regular)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var steamLink: some View {
+        if let appid = game.appid, !appid.isEmpty,
+           let url = URL(string: "https://store.steampowered.com/app/\(appid)") {
+            Link(destination: url) {
+                Image(systemName: "link")
+                    .frame(width: 26, height: 26)
+                    .background(Color.gray.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var favoriteButton: some View {
+        Button { store.toggleFavorite(id: game.id) } label: {
+            Image(systemName: game.isFavorite ? "star.fill" : "star")
+                .foregroundStyle(game.isFavorite ? Color.yellow : (horizontal ? Color.secondary : Color.white))
+                .frame(width: 28, height: 28)
+                .background(horizontal ? Color.gray.opacity(0.12) : Color.black.opacity(0.55),
+                            in: RoundedRectangle(cornerRadius: 7))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var editButton: some View {
+        Button { onEdit() } label: {
+            Image(systemName: game.isLocked ? "lock.fill" : "pencil")
+                .foregroundStyle(horizontal ? Color.secondary : Color.white)
+                .frame(width: 28, height: 28)
+                .background(horizontal ? Color.gray.opacity(0.12) : Color.black.opacity(0.55),
+                            in: RoundedRectangle(cornerRadius: 7))
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func cover(width w: CGFloat, height h: CGFloat) -> some View {
+        if let url = game.imageURL, let img = ImageCache.image(at: url, maxPixel: horizontal ? 400 : 800) {
+            if horizontal {
+                Image(nsImage: img)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: w, height: h)
+            } else {
+                CroppedCover(image: img, cropX: game.cropX ?? 0.5, cropY: game.cropY ?? 0.5)
+                    .frame(width: w, height: h)
+                    .clipped()
+            }
+        } else {
+            Rectangle()
+                .fill(Color.gray.opacity(0.2))
+                .frame(width: w, height: h)
+        }
+    }
+}
+
+
+
+
+
+// MARK: - 網格卡片
 
 struct GameCard: View {
     @ObservedObject private var settings = AppSettings.shared
@@ -1108,88 +1297,50 @@ struct GameCard: View {
 
     let game: GameItem
     var isFocused: Bool = false
-    var normalWidth: CGFloat = cardWidth
-    var expandedWidth: CGFloat = cardWidth
+    var width: CGFloat = cardWidth
     var onFocus: () -> Void = {}
     let onEdit: () -> Void
 
-    /// 說明基準行數，確保卡片等高
     private let descLines = 4
 
-    /// 目前的卡片寬度：焦點時展開為 expandedWidth，否則為一般寬度
-    private var width: CGFloat {
-        isFocused ? expandedWidth : normalWidth
-    }
-
-    /// 說明區的固定高度（非焦點時使用）
     private var descBlockHeight: CGFloat {
         CGFloat(visibleDescLines) * settings.descSize * 1.45
     }
-    var body: some View {
-        ZStack(alignment: .bottomLeading) {
-            if isFocused {
-                focusBackground
-            } else {
-                VStack(alignment: .leading, spacing: 0) {
-                    coverView(height: imageHeight)
-                    textArea
-                        .padding(14)
-                }
-            }
 
-            StorageBadge(game: game)
-                .padding(.leading, 6)
-                .padding(.bottom, 12)
+    /// 字越大顯示行數越少，避免超出卡片
+    private var visibleDescLines: Int {
+        settings.descSize >= 20 ? 3 : descLines
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ZStack(alignment: .bottomLeading) {
+                coverView(height: imageHeight)
+                StorageBadge(game: game)
+                    .padding(.leading, 8)
+                    .padding(.bottom, 8)
+            }
+            textArea
+                .padding(14)
         }
+        .frame(width: width, height: cardHeight, alignment: .top)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .stroke(isFocused ? Color.accentColor : Color.gray.opacity(0.25),
+                        lineWidth: isFocused ? 3 : 1)
+        )
         .overlay(alignment: .topLeading) {
-            favoriteButton
-                .padding(10)
+            favoriteButton.padding(10)
         }
         .overlay(alignment: .topTrailing) {
             if !game.isLocked {
-                editButton
-                    .padding(10)
+                editButton.padding(10)
             }
         }
-        .frame(width: width, height: computedHeight, alignment: .top)
-        .background(Color(nsColor: .controlBackgroundColor))
-        .clipShape(RoundedRectangle(cornerRadius: 6))
         .contentShape(RoundedRectangle(cornerRadius: 6))
         .onTapGesture { onFocus() }
-        .modifier(FocusEffect(isFocused: isFocused))
-    }
-
-    /// 焦點版面：全寬背景圖（高度可裁切），40% 起漸消，文字區下移到 60% 處
-    private var focusBackground: some View {
-        ZStack(alignment: .top) {
-            coverView(height: computedHeight)
-
-            LinearGradient(
-                stops: [
-                    .init(color: .clear, location: 0.0),
-                    .init(color: .clear, location: 0.40),
-                    .init(color: Color(nsColor: .controlBackgroundColor).opacity(0.35), location: 0.55),
-                    .init(color: Color(nsColor: .controlBackgroundColor).opacity(0.7), location: 0.68),
-                    .init(color: Color(nsColor: .controlBackgroundColor).opacity(0.95), location: 0.80),
-                    .init(color: Color(nsColor: .controlBackgroundColor), location: 0.90),
-                    .init(color: Color(nsColor: .controlBackgroundColor), location: 1.0),
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .frame(width: width, height: computedHeight)
-
-            VStack(alignment: .leading, spacing: 0) {
-                Spacer().frame(height: computedHeight * 0.6)
-                textArea
-                    .padding(8)
-            }
-            .frame(width: width, height: computedHeight, alignment: .bottomLeading)
-
-          
-        }
-        .frame(width: width, height: computedHeight)
-        .clipped()
     }
 
     /// 名稱、說明、統計、按鈕列
@@ -1198,20 +1349,16 @@ struct GameCard: View {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(game.name)
                     .font(.system(size: settings.nameSize, weight: .bold))
-                    .lineLimit(isFocused ? nil : 1)
-                    .fixedSize(horizontal: false, vertical: isFocused)
+                    .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                
+
                 if let tags = game.tags, !tags.isEmpty {
                     Text(tags.prefix(3).joined(separator: " · "))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
-
-                if game.isNew {
-                    newBadge
-                }
+                if game.isNew { newBadge }
                 if game.isLocked {
                     Image(systemName: "lock.fill")
                         .font(.callout)
@@ -1231,10 +1378,9 @@ struct GameCard: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(visibleDescLines)
                 .frame(maxWidth: .infinity,
-                       minHeight: isFocused ? nil : descBlockHeight,
-                       maxHeight: isFocused ? nil : descBlockHeight,
+                       minHeight: descBlockHeight,
+                       maxHeight: descBlockHeight,
                        alignment: .topLeading)
-                .fixedSize(horizontal: false, vertical: isFocused)
 
             Text(tr("card.stats", game.launch_count ?? 0,
                     game.last_launched ?? tr("stats.never")))
@@ -1250,9 +1396,7 @@ struct GameCard: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    
-    
-    /// 封面左上角：加入／取消最愛
+    /// 封面左上角：最愛
     private var favoriteButton: some View {
         Button {
             store.toggleFavorite(id: game.id)
@@ -1267,7 +1411,7 @@ struct GameCard: View {
         .help(game.isFavorite ? tr("help.unfav") : tr("help.fav"))
     }
 
-    /// 封面右上角：編輯（上鎖時改為鎖頭，觸發驗證）
+    /// 封面右上角：編輯（上鎖時為鎖頭，觸發驗證）
     private var editButton: some View {
         Button {
             onEdit()
@@ -1281,7 +1425,8 @@ struct GameCard: View {
         .buttonStyle(.plain)
         .help(tr("help.edit"))
     }
-    /// 底部按鈕列：Steam 連結靠右下角，EXE / APP 加寬
+
+    /// 底部按鈕列：Steam 連結靠右，EXE / APP 加寬
     private var buttonRow: some View {
         HStack(spacing: 8) {
             Spacer()
@@ -1295,30 +1440,22 @@ struct GameCard: View {
                 .help(tr("help.openSteam"))
             }
 
-            if game.isLocked {
-                iconButton("lock.fill", tint: .orange, help: tr("help.editAuth")) {
-                    onEdit()
-                }
-            } else {
+            if !game.isLocked {
                 #if FULL_VERSION
                 if game.hasEXE {
-                    Button("EXE") {
-                        store.launchEXE(id: game.id)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.blue)
-                    .controlSize(.large)
-                    .frame(minWidth: 96)
+                    Button("EXE") { store.launchEXE(id: game.id) }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.blue)
+                        .controlSize(.large)
+                        .frame(minWidth: 96)
                 }
                 #endif
                 if game.hasApp {
-                    Button("APP") {
-                        store.launchApp(id: game.id)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.indigo)
-                    .controlSize(.large)
-                    .frame(minWidth: 96)
+                    Button("APP") { store.launchApp(id: game.id) }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.indigo)
+                        .controlSize(.large)
+                        .frame(minWidth: 96)
                 }
             }
         }
@@ -1334,7 +1471,6 @@ struct GameCard: View {
             .fixedSize()
     }
 
-    /// 統一大小的圖示按鈕：固定 32×32，圓角底色
     private func iconLabel(_ name: String, tint: Color) -> some View {
         Image(systemName: name)
             .font(.system(size: 15, weight: .semibold))
@@ -1343,29 +1479,9 @@ struct GameCard: View {
             .background(Color.gray.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
     }
 
-    private func iconButton(_ name: String, tint: Color, help: String,
-                            action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            iconLabel(name, tint: tint)
-        }
-        .buttonStyle(.plain)
-        .help(help)
-    }
-
-    /// 卡片高度固定為 cardHeight；焦點時多 16 pt 緩衝
-    private var computedHeight: CGFloat {
-        cardHeight + (isFocused ? 16 : 0)
-    }
-
-    /// 沒有說明時放一個空白，讓高度一致
     private var descriptionText: String {
         let d = game.description ?? ""
         return d.isEmpty ? " " : d
-    }
-
-    /// 字越大顯示行數越少，避免超出卡片
-    private var visibleDescLines: Int {
-        settings.descSize >= 20 ? 3 : descLines
     }
 
     @ViewBuilder
@@ -1396,10 +1512,9 @@ struct GameRow: View {
     var onFocus: () -> Void = {}
     let onEdit: () -> Void
 
-    /// 封面高度：一般 100，焦點時加倍為 200（只有焦點列會變）
+    /// 封面高度：一般 100，焦點時 200（只有焦點列會變）
     private var coverHeight: CGFloat { isFocused ? 200 : 100 }
 
-    /// 圖片長寬比（只讀屬性，不解碼），無圖片時用 3:2
     private var aspect: CGFloat {
         guard let url = game.imageURL else { return 1.5 }
         return ImageCache.aspect(at: url) ?? 1.5
@@ -1407,11 +1522,9 @@ struct GameRow: View {
 
     var body: some View {
         GeometryReader { geo in
-            let maxW = max(120, (geo.size.width - 24) / 3)   // 上限：列寬的 1/3
-            let fitW = coverHeight * aspect                  // 依比例算出的寬度
-            let coverWidth = min(maxW, fitW)
-
-            content(coverWidth: coverWidth)
+            let maxW = max(120, (geo.size.width - 24) / 3)
+            let fitW = coverHeight * aspect
+            content(coverWidth: min(maxW, fitW))
         }
         .frame(height: coverHeight + 24)
         .animation(.spring(response: 0.35, dampingFraction: 0.8), value: isFocused)
@@ -1423,8 +1536,7 @@ struct GameRow: View {
                 .frame(width: coverWidth, height: coverHeight)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
                 .overlay(alignment: .bottomTrailing) {
-                    StorageBadge(game: game)
-                        .padding(6)
+                    StorageBadge(game: game).padding(6)
                 }
 
             VStack(alignment: .leading, spacing: 4) {
@@ -1432,8 +1544,6 @@ struct GameRow: View {
                     Text(game.name)
                         .font(.system(size: settings.nameSize, weight: .bold))
                         .lineLimit(1)
-                        .fixedSize(horizontal: false, vertical: true)
-
                     if game.isNew {
                         Text(tr("badge.new"))
                             .font(.caption.bold())
@@ -1454,7 +1564,7 @@ struct GameRow: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                
+
                 if let tags = game.tags, !tags.isEmpty {
                     Text(tags.prefix(4).joined(separator: " · "))
                         .font(.system(size: settings.descSize - 1))
@@ -1467,7 +1577,6 @@ struct GameRow: View {
                         .font(.system(size: settings.descSize))
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 Text(tr("card.stats", game.launch_count ?? 0,
@@ -1551,47 +1660,41 @@ struct EditView: View {
     @State private var errorText: String?
     @State private var showRemove = false
     @State private var removing = false
-    
     @State private var relocating = false
     @State private var relocateStatus = ""
-    @State private var pathOK = false
-    
     @State private var tagCandidates: [String] = []
     @State private var fetchingTags = false
-    
     @State private var envSelected: Set<String> = []
-    
+
     let isNew: Bool
     let autoFetch: Bool
     let onClose: () -> Void
 
-    
     init(game: GameItem, isNew: Bool, autoFetch: Bool = false, onClose: @escaping () -> Void) {
         _draft = State(initialValue: game)
         _envSelected = State(initialValue: EnvPresets.activeIDs(from: game.env))
         self.isNew = isNew
         self.autoFetch = autoFetch
         self.onClose = onClose
-        
     }
 
-    /// 目前編輯框中的 AppID（不需要先儲存）
     private var typedAppID: String? {
         let t = (draft.appid ?? "").trimmingCharacters(in: .whitespaces)
         return t.isEmpty ? nil : t
     }
 
-    /// 把 Steam 語言代碼轉成顯示名稱，例如 tchinese -> 繁體中文
+    private var selectedTags: Set<String> {
+        Set(draft.tags ?? [])
+    }
+
     private func langName(_ id: String) -> String {
         steamLanguages.first { $0.id == id }?.label ?? id
     }
 
-    /// 抓取按鈕文字
     private var fetchLabel: String {
         typedAppID == nil ? tr("edit.fetchNew") : tr("edit.fetchUpdate")
     }
 
-    /// Steam 商店搜尋頁，搜尋詞留空時用顯示名稱
     private var steamSearchURL: URL {
         var c = URLComponents(string: "https://store.steampowered.com/search/")!
         let term = (draft.search ?? "").trimmingCharacters(in: .whitespaces)
@@ -1697,7 +1800,7 @@ struct EditView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                
+
                 Section(tr("tags.section")) {
                     HStack {
                         Button(tr("tags.fetch")) { fetchTags() }
@@ -1718,10 +1821,7 @@ struct EditView: View {
                     } else {
                         TagFlowLayout(spacing: 6) {
                             ForEach(tagCandidates, id: \.self) { tag in
-                                TagChip(
-                                    title: tag,
-                                    selected: selectedTags.contains(tag)
-                                ) {
+                                TagChip(title: tag, selected: selectedTags.contains(tag)) {
                                     toggleTag(tag)
                                 }
                             }
@@ -1738,14 +1838,10 @@ struct EditView: View {
                     TextField(tr("edit.bottle"), text: binding(\.bottle))
                     TextField(tr("edit.launchArgs"), text: binding(\.launchArgs))
                     envToggles
-                    
                     TextField(tr("env.raw"), text: binding(\.env))
-                    ///TextField("環境變數（例如 WINEMSYNC=1 D3DM_SUPPORT_DXMT=1）", text: binding(\.env))
                 }
                 #endif
 
-                
-                
                 Section(tr("relocate.section")) {
                     HStack {
                         Image(systemName: PathCheck.isValid(draft) ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
@@ -1764,9 +1860,7 @@ struct EditView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                
-                
-                
+
                 Section(tr("edit.sectionApp")) {
                     HStack {
                         TextField(tr("edit.appPath"), text: $draft.link)
@@ -1779,13 +1873,11 @@ struct EditView: View {
                         Spacer()
                         Text(tr("edit.thisGame"))
                             .font(.body)
-
                         Toggle(tr("edit.hide"), isOn: Binding(
                             get: { draft.isHidden },
                             set: { draft.hidden = $0 }
                         ))
                         .toggleStyle(.checkbox)
-
                         Toggle(tr("edit.lock"), isOn: Binding(
                             get: { draft.isLocked },
                             set: { draft.locked = $0 }
@@ -1875,17 +1967,48 @@ struct EditView: View {
                 .overlay(Text(tr("cover.none")).foregroundStyle(.secondary))
         }
     }
-    
-    /// 同步、圖形兩組勾選框，DLSS 固定停用
+
+    private var cropDrag: some Gesture {
+        DragGesture()
+            .onChanged { v in
+                if dragStart == nil {
+                    dragStart = (draft.cropX ?? 0.5, draft.cropY ?? 0.5)
+                }
+                guard let img = previewImg, let start = dragStart else { return }
+                let ov = CroppedCover.overflow(for: img,
+                                               frame: CGSize(width: cardWidth, height: imageHeight))
+                if ov.width > 1 {
+                    draft.cropX = clamp01(start.0 - v.translation.width / ov.width)
+                }
+                if ov.height > 1 {
+                    draft.cropY = clamp01(start.1 - v.translation.height / ov.height)
+                }
+            }
+            .onEnded { _ in dragStart = nil }
+    }
+
+    private func loadPreview() {
+        previewImg = draft.imageURL.flatMap { ImageCache.image(at: $0, maxPixel: 1200) }
+    }
+
+    private func setImage(_ rel: String) {
+        ImageCache.clear()
+        draft.image = rel
+        draft.cropX = nil
+        draft.cropY = nil
+        loadPreview()
+    }
+
+    // MARK: 環境變數勾選
+
+    #if FULL_VERSION
     private var envToggles: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(tr("env.section"))
                 .font(.caption.bold())
                 .foregroundStyle(.secondary)
-
             envGroup(tr("env.group.sync"), EnvPresets.sync)
             envGroup(tr("env.group.graphics"), EnvPresets.graphics)
-
             VStack(alignment: .leading, spacing: 2) {
                 Toggle("DLSS", isOn: .constant(false))
                     .disabled(true)
@@ -1921,42 +2044,7 @@ struct EditView: View {
             }
         }
     }
-
-    /// 拖曳預覽圖時，依移動距離換算 cropX / cropY
-    private var cropDrag: some Gesture {
-        DragGesture()
-            .onChanged { v in
-                if dragStart == nil {
-                    dragStart = (draft.cropX ?? 0.5, draft.cropY ?? 0.5)
-                }
-                guard let img = previewImg, let start = dragStart else { return }
-                let ov = CroppedCover.overflow(for: img,
-                                               frame: CGSize(width: cardWidth, height: imageHeight))
-                if ov.width > 1 {
-                    draft.cropX = clamp01(start.0 - v.translation.width / ov.width)
-                }
-                if ov.height > 1 {
-                    draft.cropY = clamp01(start.1 - v.translation.height / ov.height)
-                }
-            }
-            .onEnded { _ in
-                dragStart = nil
-            }
-    }
-
-    /// 預覽使用縮圖（1200 px），避免完整解析度常駐記憶體
-    private func loadPreview() {
-        previewImg = draft.imageURL.flatMap { ImageCache.image(at: $0, maxPixel: 1200) }
-    }
-
-    /// 所有換圖的入口都經過這裡：清快取（同名檔可能被覆寫）、重設裁切、更新預覽
-    private func setImage(_ rel: String) {
-        ImageCache.clear()
-        draft.image = rel
-        draft.cropX = nil
-        draft.cropY = nil
-        loadPreview()
-    }
+    #endif
 
     // MARK: 綁定與選檔
 
@@ -2003,7 +2091,6 @@ struct EditView: View {
         }
     }
 
-    /// 接受拖入的圖片檔
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
         guard let provider = providers.first else { return false }
         _ = provider.loadObject(ofClass: URL.self) { url, _ in
@@ -2024,14 +2111,12 @@ struct EditView: View {
 
     // MARK: Mac App Store
 
-    /// 以 .app 名稱搜尋 Mac App Store，取得說明與圖示（說明只在為空時填入，圖示一律更新）
     private func fetchMacApp() {
         let term = draft.name.trimmingCharacters(in: .whitespaces)
         guard !term.isEmpty else {
             errorText = tr("edit.err.needTerm")
             return
         }
-
         busy = true
         status = tr("status.appstore.searching")
 
@@ -2056,8 +2141,7 @@ struct EditView: View {
 
     // MARK: Steam
 
-    /// 有 AppID（編輯框中的值）：用它抓圖，說明以 Steam 為準。
-    /// 無 AppID：用搜尋詞比對，說明只在目前為空時填入。
+    /// 有 AppID：用它抓圖，說明以 Steam 為準；無 AppID：用名稱比對，說明只在為空時填入
     private func fetchSteam() {
         let appid = typedAppID
         if let appid, !appid.allSatisfy({ $0.isNumber }) {
@@ -2107,11 +2191,8 @@ struct EditView: View {
             busy = false
         }
     }
-    
-    /// 目前勾選的標籤（以 draft.tags 為準）
-    private var selectedTags: Set<String> {
-        Set(draft.tags ?? [])
-    }
+
+    // MARK: 標籤
 
     private func toggleTag(_ tag: String) {
         var list = draft.tags ?? []
@@ -2123,7 +2204,7 @@ struct EditView: View {
         draft.tags = list.isEmpty ? nil : list
     }
 
-    /// 從 Steam 商店頁抓取候選標籤；已勾選的保留，不會因重新抓取而消失
+    /// 抓取候選標籤；已勾選的保留
     private func fetchTags() {
         guard let appid = typedAppID else { return }
         fetchingTags = true
@@ -2131,7 +2212,6 @@ struct EditView: View {
         Task {
             do {
                 let fetched = try await SteamTags.fetch(appid: appid, language: lang)
-                // 候選 = 抓到的標籤 ∪ 已勾選但不在清單中的標籤
                 var merged = fetched
                 for t in draft.tags ?? [] where !merged.contains(t) {
                     merged.append(t)
@@ -2145,8 +2225,9 @@ struct EditView: View {
         }
     }
 
-    
-    /// 以 .exe 為錨點：先讓使用者選擇搜尋位置，再在背景尋找同名 exe，找到後更新路徑
+    // MARK: 路徑更換與移除
+
+    /// 以 .exe 為錨點，在所選位置背景搜尋同名執行檔
     private func startRelocate() {
         guard let a = Relocator.anchorPath(for: draft) else { return }
         let anchor = RelocateAnchor(relative: a.relative, fileName: a.fileName)
@@ -2180,14 +2261,14 @@ struct EditView: View {
             relocateStatus = tr("relocate.found", found.gameDir.path)
         }
     }
-    
-    /// 先檢查目錄，再在背景移動；移動成功後才從 games.json 移除
+
+    /// 先檢查目錄，再在背景移動；成功後才從 games.json 移除
     private func performRemoval(_ dir: URL) {
         if let err = GameRemoval.validate(dir) {
             errorText = err
             return
         }
-        let root = GameRemoval.trashRoot(for: dir)   // 主執行緒讀取設定
+        let root = GameRemoval.trashRoot(for: dir)
         let id = draft.id
         removing = true
         status = tr("remove.working")
@@ -2207,7 +2288,7 @@ struct EditView: View {
             }
         }
     }
-    
+
     // MARK: 儲存
 
     private func save() {
@@ -2225,7 +2306,6 @@ struct EditView: View {
             errorText = tr("edit.err.nameEmpty")
             return
         }
-        // 用原始路徑判斷，不受 CrossOver 開關影響
         guard item.exe != nil || item.hasApp else {
             errorText = tr("edit.err.needPath")
             return
@@ -2245,7 +2325,6 @@ struct EditView: View {
 
         store.commit(item, isNew: isNew)
         if !warnings.isEmpty {
-            // 視窗關閉後由主視窗顯示
             store.message = tr("warn.saved", warnings.joined(separator: tr("warn.sep")))
         }
         onClose()
@@ -2274,11 +2353,9 @@ struct AuthPrompt: View {
             Text(game.name)
                 .font(.callout)
                 .foregroundStyle(.secondary)
-
             Text(message)
                 .font(.callout)
                 .foregroundStyle(failed ? .red : .secondary)
-
             HStack {
                 Spacer()
                 Button(tr("common.cancel")) { onCancel() }
@@ -2293,7 +2370,6 @@ struct AuthPrompt: View {
         .onAppear { authenticate() }
     }
 
-    /// 使用 macOS 系統驗證：Touch ID、Apple Watch，或登入密碼
     private func authenticate() {
         let context = LAContext()
         var error: NSError?
@@ -2322,8 +2398,8 @@ struct AuthPrompt: View {
     }
 }
 
+// MARK: - 標籤排版
 
-/// 可換行的標籤排版
 struct TagFlowLayout: Layout {
     var spacing: CGFloat = 6
 
@@ -2361,7 +2437,6 @@ struct TagFlowLayout: Layout {
     }
 }
 
-/// 單一標籤按鈕，選取時填色
 struct TagChip: View {
     let title: String
     let selected: Bool
@@ -2377,8 +2452,7 @@ struct TagChip: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .background(selected ? Color.accentColor : Color.gray.opacity(0.15),
-                        in: Capsule())
+            .background(selected ? Color.accentColor : Color.gray.opacity(0.15), in: Capsule())
             .foregroundStyle(selected ? Color.white : Color.primary)
         }
         .buttonStyle(.plain)

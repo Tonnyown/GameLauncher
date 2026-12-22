@@ -296,6 +296,11 @@ let uiStrings: [String: [String: String]] = [
         "env.dxmt.note": "Metal 轉譯路徑，依 CrossOver 版本支援",
         "env.dlss.note": "DLSS 需要 NVIDIA 硬體與驅動，macOS 無法使用，已停用",
         "env.raw": "環境變數（原始字串）",
+        "focus.cells.full": "全寬",
+        "focus.cells.n": "%d 格",
+        "focus.play": "輪流展示",
+        "grid.cols": "欄數",
+        "grid.cols.n": "%d 欄",
     ],
     "en": [
         "app.name": "Game Launcher",
@@ -571,6 +576,11 @@ let uiStrings: [String: [String: String]] = [
         "env.dxmt.note": "Metal translation path, depends on CrossOver version",
         "env.dlss.note": "DLSS needs NVIDIA hardware and drivers and is not available on macOS, so it is disabled",
         "env.raw": "Environment variables (raw)",
+        "focus.cells.full": "Full width",
+        "focus.cells.n": "%d cells",
+        "focus.play": "Rotate",
+        "grid.cols": "Columns",
+        "grid.cols.n": "%d columns",
     ],
 ]
 
@@ -670,6 +680,10 @@ final class AppSettings: ObservableObject {
         didSet { UserDefaults.standard.set(autoCycleSeconds, forKey: "autoCycleSeconds") }
     }
     
+    /// 清單欄數：1...5
+    @Published var gridColumns: Int {
+        didSet { UserDefaults.standard.set(gridColumns, forKey: "gridColumns") }
+    }
     
     
 #if FULL_VERSION
@@ -707,6 +721,7 @@ final class AppSettings: ObservableObject {
         removalDirectory = d.string(forKey: "removalDirectory") ?? ""
         
         
+        
 #if FULL_VERSION
         crossOverEnabled = d.object(forKey: "crossOverEnabled") == nil ? false : d.bool(forKey: "crossOverEnabled")
 
@@ -717,6 +732,8 @@ final class AppSettings: ObservableObject {
         autoCycleEnabled = d.bool(forKey: "autoCycleEnabled")
         autoCycleSeconds = d.object(forKey: "autoCycleSeconds") == nil ? 15 : d.double(forKey: "autoCycleSeconds")
         
+        gridColumns = d.object(forKey: "gridColumns") == nil ? 3 : d.integer(forKey: "gridColumns")
+ 
         refreshUILanguage()
     }
 
@@ -743,6 +760,8 @@ final class AppSettings: ObservableObject {
         imageCacheEnabled = true
         autoCycleEnabled = false
         autoCycleSeconds = 15
+ 
+        gridColumns = 3
         
         removalDirectory = ""
         
