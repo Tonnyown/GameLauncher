@@ -8,10 +8,14 @@ enum SteamError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .invalidAppID: return "AppID 必須是純數字"
-        case .notFound(let t): return "Steam 找不到相近遊戲（搜尋詞：\(t)）"
-        case .noCover(let id): return "AppID \(id) 沒有可用封面，請確認 AppID 是否正確"
-        case .http(let code): return "Steam 回應錯誤（HTTP \(code)）"
+        case .invalidAppID:
+            return tr("steam.err.invalidAppID")
+        case .notFound(let t):
+            return tr("steam.err.notFound", t)
+        case .noCover(let id):
+            return tr("steam.err.noCover", id)
+        case .http(let code):
+            return tr("steam.err.http", code)
         }
     }
 }

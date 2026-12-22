@@ -17,24 +17,44 @@ struct GameItem: Codable, Identifiable, Hashable {
     var appid: String?
     var exe: String?            // EXE 完整路徑
     var exe_rel: String?        // 舊腳本寫入的相對路徑，保留不動
+    var gameDir: String?        // 匯入時記錄的遊戲根目錄
     var bottle: String?         // 留空則使用設定中的預設 Bottle
+    var launchArgs: String?     // 額外啟動參數，例如 -windowed，留空則不加
     var launch_count: Int?
     var last_launched: String?
     var favorite: Bool?
     var locked: Bool?
     var isLocked: Bool { locked ?? false }
+    var hidden: Bool?
+    var isHidden: Bool { hidden ?? false }
     var cropX: Double?          // 封面水平位置 0...1，nil 視為 0.5（置中）
     var cropY: Double?          // 封面垂直位置 0...1，nil 視為 0.5（置中）
+    var created_at: String?     // 新增時間 yyyy-MM-dd HH:mm:ss，用於 24 小時內顯示 NEW
+    /// 新增後 24 小時內為 true
+    var isNew: Bool {
+        guard let s = created_at else { return false }
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        guard let d = f.date(from: s) else { return false }
+        return Date().timeIntervalSince(d) < 24 * 60 * 60
+    }
+    
+    var tags: [String]?         // Steam 熱門標籤（使用者勾選的分類）
+    var env: String?            // 额外环境变数，例如 "WINEMSYNC=1 D3DM_SUPPORT_DXMT=1"
 
     enum CodingKeys: String, CodingKey {
         case name, link, image, description, search, appid
-        case exe, exe_rel, bottle
-        case launch_count, last_launched, favorite, cropX, cropY,locked
+        case exe, exe_rel, bottle, launchArgs, gameDir,env
+        case launch_count, last_launched, favorite, cropX, cropY, locked, hidden, created_at, tags
     }
 
     var isFavorite: Bool { favorite ?? false }
     var hasApp: Bool { !link.isEmpty }
-    var hasEXE: Bool { !(exe ?? "").isEmpty }
+
+    var hasEXE: Bool {
+        AppSettings.shared.crossOverEnabled && !(exe ?? "").isEmpty
+    }
+    
     var expandedLink: String { (link as NSString).expandingTildeInPath }
     var expandedExe: String { ((exe ?? "") as NSString).expandingTildeInPath }
 
@@ -66,7 +86,17 @@ final class GameStore: ObservableObject {
 
     init() {
         Self.migrateIfNeeded()
+        Self.ensureJSONExists()
         load()
+    }
+
+    /// 第一次使用時建立空的 games.json，之後的讀取就不會遇到找不到檔案
+    private static func ensureJSONExists() {
+        let fm = FileManager.default
+        guard !fm.fileExists(atPath: jsonURL.path) else { return }
+        try? fm.createDirectory(at: baseURL, withIntermediateDirectories: true)
+        let empty = #"{ "apps" : [] }"#
+        try? empty.data(using: .utf8)?.write(to: jsonURL)
     }
 
     private static func migrateIfNeeded() {
@@ -87,14 +117,22 @@ final class GameStore: ObservableObject {
     }
 
     func load() {
+        let fm = FileManager.default
+
+        // 第一次使用：games.json 不存在，視為空清單，不顯示錯誤
+        guard fm.fileExists(atPath: Self.jsonURL.path) else {
+            apps = []
+            return
+        }
+
         guard let data = try? Data(contentsOf: Self.jsonURL),
               let file = try? JSONDecoder().decode(GamesFile.self, from: data) else {
-            message = "無法讀取 games.json：\(Self.jsonURL.path)"
+            message = tr("store.loadFailed", Self.jsonURL.path)
+            apps = []
             return
         }
         apps = file.apps
     }
-
     func save() {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .withoutEscapingSlashes]
@@ -103,10 +141,12 @@ final class GameStore: ObservableObject {
             let data = try encoder.encode(GamesFile(apps: apps))
             try data.write(to: Self.jsonURL)
         } catch {
-            message = "儲存失敗：\(error.localizedDescription)"
+            message = tr("store.saveFailed", error.localizedDescription)
         }
     }
 
+
+    
     func index(of id: UUID) -> Int? {
         apps.firstIndex { $0.id == id }
     }
@@ -114,7 +154,9 @@ final class GameStore: ObservableObject {
     /// 新增或更新一筆。新增的項目放在最前面。
     func commit(_ item: GameItem, isNew: Bool) {
         if isNew {
-            apps.insert(item, at: 0)
+            var newItem = item
+            newItem.created_at = Self.timestamp()
+            apps.insert(newItem, at: 0)
         } else if let i = index(of: item.id) {
             apps[i] = item
         }
@@ -138,7 +180,7 @@ final class GameStore: ObservableObject {
         do {
             try FileManager.default.removeItem(at: file)
         } catch {
-            message = "圖片刪除失敗：\(error.localizedDescription)"
+            message = tr("store.imageDeleteFailed", error.localizedDescription)
         }
     }
 
@@ -159,54 +201,91 @@ final class GameStore: ObservableObject {
         guard let i = index(of: id) else { return }
         let path = apps[i].expandedLink
         guard FileManager.default.fileExists(atPath: path) else {
-            message = "找不到 .app，連結可能已失效：\n\(path)"
+            message = tr("store.appNotFound", path)
             return
         }
         NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: path),
                                            configuration: NSWorkspace.OpenConfiguration()) { _, error in
             if let error {
-                Task { @MainActor in self.message = "啟動失敗：\(error.localizedDescription)" }
+                Task { @MainActor in self.message = tr("store.launchFailed", error.localizedDescription) }
             }
         }
         recordLaunch(i)
     }
 
-    /// 用 CrossOver wine 直接執行 EXE
-    func launchEXE(id: UUID) {
-        guard let i = index(of: id) else { return }
-        let item = apps[i]
-        let exePath = item.expandedExe
+#if FULL_VERSION
+/// 用 CrossOver wine 直接執行 EXE
+    ///
+    
+    private var lastLaunchAt: [UUID: Date] = [:]
+func launchEXE(id: UUID) {
 
-        guard FileManager.default.fileExists(atPath: exePath) else {
-            message = "找不到 EXE：\n\(exePath)"
-            return
-        }
-        guard FileManager.default.fileExists(atPath: Self.crossOverWine) else {
-            message = "找不到 CrossOver wine，請到設定（⌘,）確認路徑：\n\(Self.crossOverWine)"
-            return
-        }
-
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: Self.crossOverWine)
-        process.arguments = ["Z:" + exePath]
-        process.currentDirectoryURL = URL(fileURLWithPath: exePath).deletingLastPathComponent()
-
-        var env = ProcessInfo.processInfo.environment
-        env["CX_BOTTLE"] = item.bottleName
-        process.environment = env
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-
-        do {
-            try process.run()
-        } catch {
-            message = "啟動 EXE 失敗：\(error.localizedDescription)"
-            return
-        }
-        recordLaunch(i)
+    let now = Date()
+    if let last = lastLaunchAt[id], now.timeIntervalSince(last) < 1.5 {
+        return   // 1.5 秒内重复的启动请求忽略
+    }
+    lastLaunchAt[id] = now
+    
+    guard let i = index(of: id) else { return }
+    let item = apps[i]
+    let exePath = item.expandedExe
+    if let idx = index(of: item.id) { recordLaunch(idx) }
+    guard FileManager.default.fileExists(atPath: exePath) else {
+        message = tr("store.exeNotFound", exePath)
+        return
+    }
+    guard FileManager.default.fileExists(atPath: AppSettings.shared.crossOverWine) else {
+        message = tr("store.wineNotFound", AppSettings.shared.crossOverWine)
+        return
     }
 
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: AppSettings.shared.crossOverWine)
+
+    var args = ["Z:" + exePath]
+    if let extra = item.launchArgs?.trimmingCharacters(in: .whitespaces), !extra.isEmpty {
+        args += extra.split(separator: " ").map(String.init)
+    }
+    process.arguments = args
+    process.currentDirectoryURL = URL(fileURLWithPath: exePath).deletingLastPathComponent()
+
+    var env = ProcessInfo.processInfo.environment
+    env["CX_BOTTLE"] = item.bottleName
+    
+    if let extra = item.env?.trimmingCharacters(in: .whitespaces), !extra.isEmpty {
+        for pair in extra.split(separator: " ") {
+            let kv = pair.split(separator: "=", maxSplits: 1).map(String.init)
+            if kv.count == 2 { env[kv[0]] = kv[1] }
+        }
+    }
+    
+    process.environment = env
+    process.standardOutput = FileHandle.nullDevice
+    process.standardError = FileHandle.nullDevice
+
+    do {
+        try process.run()
+    } catch {
+        message = tr("store.exeLaunchFailed", error.localizedDescription)
+        return
+    }
+    recordLaunch(i)
+    bringCrossOverToFront()
+}
+
+/// 啟動後把 CrossOver 帶到最前面
+private func bringCrossOverToFront() {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+        let running = NSWorkspace.shared.runningApplications
+            .first { $0.bundleIdentifier == "com.codeweavers.CrossOver" }
+        running?.activate(options: [.activateAllWindows])
+    }
+}
+#endif
+    
+    
     private func recordLaunch(_ i: Int) {
+        ///print("recordLaunch", i, Thread.callStackSymbols.prefix(6))
         apps[i].launch_count = (apps[i].launch_count ?? 0) + 1
         apps[i].last_launched = Self.timestamp()
         save()
@@ -222,7 +301,7 @@ final class GameStore: ObservableObject {
             try FileManager.default.copyItem(at: source, to: imagesDir.appendingPathComponent(name))
             return "images/\(name)"
         } catch {
-            message = "上傳失敗：\(error.localizedDescription)"
+            message = tr("store.uploadFailed", error.localizedDescription)
             return nil
         }
     }
